@@ -50,13 +50,11 @@ export function MemoryPolaroid({
   caption,
   author,
   glyph,
-  href,
 }: {
   src: string;
   caption: string;
   author: string;
   glyph?: "heart" | "sparkle";
-  href?: string;
 }) {
   const inner = (
     <>
@@ -77,14 +75,8 @@ export function MemoryPolaroid({
       </div>
     </>
   );
-  if (href) {
-    return (
-      <Link href={href} className="figma-polaroid block w-full max-w-[260px] transition-transform hover:rotate-0">
-        {inner}
-      </Link>
-    );
-  }
-  return <div className="figma-polaroid w-full max-w-[260px]">{inner}</div>;
+  // Non-interactive decorative preview: no link, no click handler, no pointer affordance.
+  return <div className="figma-polaroid block w-full max-w-[260px]">{inner}</div>;
 }
 
 export function StatCard({

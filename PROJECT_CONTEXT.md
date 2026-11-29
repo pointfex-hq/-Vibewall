@@ -1062,3 +1062,7 @@ A small follow-up fix was required: `components/auth/AuthRequiredModal.tsx` now 
 - `tests/google-auth.mjs` not runnable here: it requires a separate real-mode server at `127.0.0.1:3161` with fixture auth configuration.
 
 Remaining issues: the real-mode Google-auth fixture suite needs its dedicated environment.
+
+## 39. Live Memory Quilt Preview made non-interactive
+
+The two `MemoryPolaroid` cards and the surrounding "Moments, stitched together." preview on the landing page are now purely decorative: `MemoryPolaroid` no longer accepts an `href` and always renders a `<div>` instead of a Next.js `Link`. The previous `href="/r/VIBE26"` calls and the hover-rotate pointer affordance were removed; typography, paper background, borders, shadows, tilt and responsive layout are unchanged. Other room links and quick-join navigation are unaffected.

@@ -228,14 +228,12 @@ export default function LandingHostPortal() {
                   caption="Golden Hour Courtyard"
                   author="@tasnim_du"
                   glyph="heart"
-                  href="/r/VIBE26"
                 />
                 <MemoryPolaroid
                   src="/assets/group_of_diverse_university_students_laughing_and_posing_together_with_neon.png"
                   caption="Morning Alpana Circle"
                   author="@cuet_arts"
                   glyph="sparkle"
-                  href="/r/VIBE26"
                 />
               </div>
               <div className="mt-5 flex items-center justify-center gap-2 text-[11px] font-semibold text-on-surface-variant">
