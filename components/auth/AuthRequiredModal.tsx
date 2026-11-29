@@ -47,7 +47,14 @@ export default function AuthRequiredModal({
     setIsSigningIn(true);
     try {
       // Preserve the current room code & intended destination through OAuth.
-      if (await signInWithGoogle() === "redirecting") return;
+      // Passing the current URL also reloads the mock session so shared auth
+      // state (useAuth) is refreshed after sign-in.
+      if (
+        (await signInWithGoogle(
+          typeof window !== "undefined" ? window.location.href : undefined
+        )) === "redirecting"
+      )
+        return;
       const state = await getAuthState();
       if (!state.isAuthenticated) {
         // OAuth was cancelled or no session was established.
