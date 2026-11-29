@@ -1,3 +1,4 @@
+
 "use client";
 
 import React from "react";
@@ -5,21 +6,24 @@ import Image from "next/image";
 import Link from "next/link";
 import { Icon } from "@/components/icons";
 
-/** Small illustrated brand tile from the Figma reference. */
+/** Custom VibeWall brand logo. */
 export function BrandMark({ size = 40 }: { size?: number }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-2xl shadow-figma"
+      className="inline-flex shrink-0 items-center justify-center overflow-hidden"
       style={{
         width: size,
         height: size,
-        background: "linear-gradient(145deg, #F3B9C4 0%, #E88AA0 100%)",
       }}
-      aria-hidden="true"
     >
-      <span className="font-heading font-black text-white" style={{ fontSize: size * 0.5 }}>
-        W
-      </span>
+      <Image
+        src="/assets/vibewall-logo.png"
+        alt="VibeWall"
+        width={size}
+        height={size}
+        className="h-full w-full object-contain"
+        priority
+      />
     </span>
   );
 }
@@ -37,7 +41,9 @@ export function SectionHeading({
     <div className="mb-4 flex items-end justify-between gap-3">
       <div>
         {eyebrow && <p className="figma-kicker mb-1">{eyebrow}</p>}
-        <h2 className="font-heading text-lg font-extrabold text-on-surface sm:text-xl">{title}</h2>
+        <h2 className="font-heading text-lg font-extrabold text-on-surface sm:text-xl">
+          {title}
+        </h2>
       </div>
       {action}
     </div>
@@ -50,24 +56,32 @@ export function MemoryPolaroid({
   caption,
   author,
   glyph,
-  href,
 }: {
   src: string;
   caption: string;
   author: string;
   glyph?: "heart" | "sparkle";
-  href?: string;
 }) {
   const inner = (
     <>
       <span className="figma-tape" />
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-surface-container-low">
-        <Image src={src} alt={caption} fill className="object-cover" sizes="260px" />
+        <Image
+          src={src}
+          alt={caption}
+          fill
+          className="object-cover"
+          sizes="260px"
+        />
       </div>
       <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0">
-          <p className="truncate font-heading text-xs font-bold text-on-surface">{caption}</p>
-          <p className="truncate text-[10px] text-on-surface-variant">{author}</p>
+          <p className="truncate font-heading text-xs font-bold text-on-surface">
+            {caption}
+          </p>
+          <p className="truncate text-[10px] text-on-surface-variant">
+            {author}
+          </p>
         </div>
         <Icon
           name={glyph === "sparkle" ? "auto_awesome" : "favorite"}
@@ -77,14 +91,13 @@ export function MemoryPolaroid({
       </div>
     </>
   );
-  if (href) {
-    return (
-      <Link href={href} className="figma-polaroid block w-full max-w-[260px] transition-transform hover:rotate-0">
-        {inner}
-      </Link>
-    );
-  }
-  return <div className="figma-polaroid w-full max-w-[260px]">{inner}</div>;
+
+  // Non-interactive decorative preview.
+  return (
+    <div className="figma-polaroid block w-full max-w-[260px]">
+      {inner}
+    </div>
+  );
 }
 
 export function StatCard({
@@ -104,10 +117,18 @@ export function StatCard({
         <Icon name={icon} size={18} />
       </span>
       <div className="min-w-0">
-        <p className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">{label}</p>
+        <p className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+          {label}
+        </p>
         <div className="flex items-baseline gap-2">
-          <span className="font-heading text-xl font-black text-on-surface sm:text-2xl">{value}</span>
-          {hint && <span className="truncate text-[10px] font-semibold text-tertiary">{hint}</span>}
+          <span className="font-heading text-xl font-black text-on-surface sm:text-2xl">
+            {value}
+          </span>
+          {hint && (
+            <span className="truncate text-[10px] font-semibold text-tertiary">
+              {hint}
+            </span>
+          )}
         </div>
       </div>
     </div>
@@ -129,8 +150,12 @@ export function StepCard({
         {number}
       </span>
       <div>
-        <h3 className="font-heading text-sm font-extrabold text-on-surface">{title}</h3>
-        <p className="mt-1 text-xs leading-relaxed text-on-surface-variant">{description}</p>
+        <h3 className="font-heading text-sm font-extrabold text-on-surface">
+          {title}
+        </h3>
+        <p className="mt-1 text-xs leading-relaxed text-on-surface-variant">
+          {description}
+        </p>
       </div>
     </div>
   );
@@ -155,7 +180,11 @@ export function AvatarBubble({
   );
 }
 
-export function HashtagPill({ children }: { children: React.ReactNode }) {
+export function HashtagPill({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
     <span className="figma-pill bg-[#4A3B38] text-white">
       <span className="h-1.5 w-1.5 rounded-full bg-[#E7C27A]" />
@@ -175,10 +204,26 @@ export function FigmaBottomNav({
   active?: "feed" | "polls" | "host";
 }) {
   const items = [
-    { key: "feed" as const, label: "Feed", href: `/r/${code}/wall`, icon: "grid_view" },
-    { key: "polls" as const, label: "Polls", href: `/r/${code}/wall#poll`, icon: "how_to_vote" },
-    { key: "host" as const, label: host ? "Host" : "Portal", href: host ? `/host/${code}` : "/", icon: "person" },
+    {
+      key: "feed" as const,
+      label: "Feed",
+      href: `/r/${code}/wall`,
+      icon: "grid_view",
+    },
+    {
+      key: "polls" as const,
+      label: "Polls",
+      href: `/r/${code}/wall#poll`,
+      icon: "how_to_vote",
+    },
+    {
+      key: "host" as const,
+      label: host ? "Host" : "Portal",
+      href: host ? `/host/${code}` : "/",
+      icon: "person",
+    },
   ];
+
   return (
     <nav
       aria-label="Mobile navigation"
@@ -190,7 +235,9 @@ export function FigmaBottomNav({
           href={item.href}
           aria-current={active === item.key ? "page" : undefined}
           className={`flex min-w-[64px] flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition-colors ${
-            active === item.key ? "text-primary" : "text-on-surface-variant hover:text-on-surface"
+            active === item.key
+              ? "text-primary"
+              : "text-on-surface-variant hover:text-on-surface"
           }`}
         >
           <Icon name={item.icon} size={19} />
