@@ -1042,3 +1042,23 @@ Only intentional removal records remain in active frontend source: two e2e asser
 This section was merged together with section 36 (Figma UI implementation): the Figma visual system is retained while all Chain Story UI/API/state remains removed.
 
 Remaining issues: none known.
+
+## 38. Sync `feat/frontend-ui` with `main` (Nov 29, 2026)
+
+### 38.1 What changed
+
+`main` advanced with PR #42 (this branch's consolidated frontend work), then QA BUG-01..06 fixes: Google-only sign-in, auth PKCE handling, room discovery/search (`components/RoomSearch.tsx`), room verification/switch-code fixes and QR link handling. `feat/frontend-ui` was fast-forwarded to `d0fdc79` (no conflicts) and pushed.
+
+A small follow-up fix was required: `components/auth/AuthRequiredModal.tsx` now passes the current URL to `signInWithGoogle()` so the mock session reloads and shared `useAuth()` state refreshes after sign-in (otherwise protected wall actions kept reopening the guest auth modal).
+
+### 38.2 Validation
+
+- `npx tsc --noEmit` → PASSED (0 errors)
+- `npm run build` → PASSED
+- `node tests/e2e-ui-test.mjs` → 47/47 PASS
+- `BASE_URL=http://localhost:3000 node tests/regression-navigation-errors.mjs` → 18/18 PASS
+- `node verify-mock-api-errors.mjs` → 23/23 PASS
+- New mock-mode suites with browser path configured → `room-discovery` 1/1, `room-entry` 1/1, `room-invitations` 1/1 PASS
+- `tests/google-auth.mjs` not runnable here: it requires a separate real-mode server at `127.0.0.1:3161` with fixture auth configuration.
+
+Remaining issues: the real-mode Google-auth fixture suite needs its dedicated environment.
