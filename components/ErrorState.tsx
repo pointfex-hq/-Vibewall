@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
-import { signInWithGoogle } from "@/lib/supabase";
 
 export interface ErrorStateProps {
   status?: number;
@@ -34,23 +34,23 @@ export default function ErrorState({
   compact = false,
   className = "",
 }: ErrorStateProps) {
-  const [authError, setAuthError] = useState("");
+  const router = useRouter();
   const is401 = status === 401 || code === "UNAUTHORIZED";
   const is403 = status === 403 || code === "FORBIDDEN";
   const is404 = status === 404 || code === "NOT_FOUND" || code === "VALIDATION_ERROR";
   const isOffline = isNetwork || status === 0 || code === "NETWORK_ERROR";
   const is500 = (status && status >= 500) || code === "SERVER_ERROR";
 
-  const handleSignIn = async () => {
+  const handleSignIn = () => {
     if (onSignIn) {
       onSignIn();
       return;
     }
-    try {
-      await signInWithGoogle(window.location.href);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Google sign-in failed. Please try again.");
-    }
+    const next =
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : "/";
+    router.push(`/signin?returnTo=${encodeURIComponent(next)}`);
   };
 
   let iconName = "error";
@@ -69,8 +69,8 @@ export default function ErrorState({
     description =
       message ||
       (roomCode
-        ? `Please sign in with Google to access room #${roomCode}.`
-        : "You must be signed in with Google to access this resource.");
+        ? `Please sign in to access room #${roomCode}.`
+        : "You must be signed in to access this resource.");
     badgeText = "HTTP 401";
   } else if (is403) {
     iconName = "shield";
@@ -106,7 +106,7 @@ export default function ErrorState({
           <Icon name={iconName} size={20} />
           <span className="font-heading font-bold text-xs uppercase tracking-wider">{title}</span>
         </div>
-        <p className="font-body text-xs text-on-surface-variant max-w-sm">{authError || description}</p>
+        <p className="font-body text-xs text-on-surface-variant max-w-sm">{description}</p>
         <div className="flex items-center gap-2 mt-1">
           {onRetry && (
             <button
@@ -153,7 +153,7 @@ export default function ErrorState({
           {title}
         </h2>
         <p className="font-body text-sm text-on-surface-variant leading-relaxed">
-          {authError || description}
+          {description}
         </p>
       </div>
 
@@ -174,7 +174,7 @@ export default function ErrorState({
             className="py-2.5 px-5 rounded-2xl font-heading font-bold text-xs bg-primary text-on-primary shadow-md hover:brightness-110 active:scale-95 transition-all flex items-center gap-1.5"
           >
             <Icon name="login" size={16} />
-            <span>Sign In with Google</span>
+            <span>Sign In</span>
           </button>
         )}
 

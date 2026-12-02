@@ -140,7 +140,7 @@ async function handleRequest(req: NextRequest, { path }: { path: string[] }) {
 
     // 1. POST /api/rooms
     if (method === "POST" && pathStr === "rooms") {
-      if (!mockUser?.id) return errorResponse(401, "UNAUTHORIZED", "Sign in with Google");
+      if (!mockUser?.id) return errorResponse(401, "UNAUTHORIZED", "Account sign-in required");
       const hours = body.expires_in_hours ?? 24;
       if (!Number.isInteger(hours) || hours <= 0 || hours > 24) {
         return errorResponse(400, "VALIDATION_ERROR", "Invalid duration (1-24 hours)");

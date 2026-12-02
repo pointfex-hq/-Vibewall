@@ -116,12 +116,14 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: |
-          URL=$(vercel deploy --prebuilt --prod --yes)
+          RAW=$(vercel deploy --prebuilt --prod --yes)
+          echo "$RAW"
+          URL=$(printf '%s\n' "$RAW" | grep -Eo 'https://[^" ]+' | head -n1)
           echo "url=$URL" >> "$GITHUB_OUTPUT"
           echo "Deployed to $URL"
 
       - name: Verify live health endpoint
-        if: steps.check-secrets.outputs.ready == 'true'
+        if: steps.check-secrets.outputs.ready == 'true' && steps.deploy.outputs.url != ''
         run: |
           sleep 3
-          curl -fsSL https://vibewall-nine.vercel.app/api/health
+          curl -fsSL "${{ steps.deploy.outputs.url }}/api/health"

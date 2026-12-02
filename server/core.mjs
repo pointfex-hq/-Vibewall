@@ -90,16 +90,15 @@ export function isAdminActor(actor) {
     .map((s) => s.trim())
     .filter(Boolean);
   if (actor.id && adminIds.includes(actor.id)) return true;
-  const adminEmails = [
-    ...(process.env.ADMIN_EMAILS || "").split(","),
-    process.env.ADMIN_LOGIN_EMAIL || "",
-  ]
+  // Never match ADMIN_LOGIN_EMAIL (password-cookie credential) or unverified / self-registered
+  // email-provider accounts against ADMIN_EMAILS to prevent auto-confirm privilege escalation.
+  if (!actor.emailVerified || actor.provider !== "google") return false;
+  const adminEmails = (process.env.ADMIN_EMAILS || "")
+    .split(",")
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  const candidateEmails = [actor.email, actor.adminEmail]
-    .filter(Boolean)
-    .map((e) => String(e).toLowerCase());
-  return candidateEmails.some((e) => adminEmails.includes(e));
+  const email = actor.email ? String(actor.email).trim().toLowerCase() : "";
+  return Boolean(email && adminEmails.includes(email));
 }
 
 export function verifyAdminCredentials(email, password) {
@@ -180,9 +179,9 @@ export function verifyAdminSessionCookie(req) {
   }
 }
 
-const adminLoginAttempts = new Map();
+const rateLimitBuckets = new Map();
 const MAX_THROTTLE_KEYS = 500;
-export function checkAdminLoginThrottle(req, email = "") {
+export function checkRateLimit(req, email = "", { scope = "default", limit = 10, windowMs = 60_000 } = {}) {
   const xffParts = (req.headers.get("x-forwarded-for") || "")
     .split(",")
     .map((s) => s.trim())
@@ -194,37 +193,44 @@ export function checkAdminLoginThrottle(req, email = "") {
     xffParts[xffParts.length - 1] ||
     "local";
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
-  const keys = [`ip:${ip}`, ...(normalizedEmail ? [`email:${normalizedEmail}`] : [])];
+  const keys = [`${scope}:ip:${ip}`, ...(normalizedEmail ? [`${scope}:email:${normalizedEmail}`] : [])];
   const now = Date.now();
-  const windowMs = 60_000;
-  if (adminLoginAttempts.size >= MAX_THROTTLE_KEYS) {
-    for (const [k, list] of adminLoginAttempts.entries()) {
+  if (rateLimitBuckets.size >= MAX_THROTTLE_KEYS) {
+    for (const [k, list] of rateLimitBuckets.entries()) {
       const alive = list.filter((t) => now - t < windowMs);
-      if (alive.length) adminLoginAttempts.set(k, alive);
-      else adminLoginAttempts.delete(k);
+      if (alive.length) rateLimitBuckets.set(k, alive);
+      else rateLimitBuckets.delete(k);
     }
-    while (adminLoginAttempts.size >= MAX_THROTTLE_KEYS) {
-      const oldestKey = adminLoginAttempts.keys().next().value;
+    while (rateLimitBuckets.size >= MAX_THROTTLE_KEYS) {
+      const oldestKey = rateLimitBuckets.keys().next().value;
       if (!oldestKey) break;
-      adminLoginAttempts.delete(oldestKey);
+      rateLimitBuckets.delete(oldestKey);
     }
   }
   for (const k of keys) {
-    const recent = (adminLoginAttempts.get(k) || []).filter((t) => now - t < windowMs);
-    if (recent.length >= 10) limited();
+    const recent = (rateLimitBuckets.get(k) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= limit) limited();
   }
   return {
     recordFailure() {
       for (const k of keys) {
-        const recent = (adminLoginAttempts.get(k) || []).filter((t) => now - t < windowMs);
+        const recent = (rateLimitBuckets.get(k) || []).filter((t) => now - t < windowMs);
         recent.push(now);
-        adminLoginAttempts.set(k, recent);
+        rateLimitBuckets.set(k, recent);
       }
     },
     clear() {
-      for (const k of keys) adminLoginAttempts.delete(k);
+      for (const k of keys) rateLimitBuckets.delete(k);
     },
   };
+}
+
+export function checkAdminLoginThrottle(req, email = "") {
+  return checkRateLimit(req, email, { scope: "admin_login", limit: 10, windowMs: 60_000 });
+}
+
+export function checkSignupThrottle(req, email = "") {
+  return checkRateLimit(req, email, { scope: "auth_signup", limit: 10, windowMs: 60_000 });
 }
 
 export function adminCookieHeader(tokenValue, maxAgeSeconds, req) {
@@ -279,23 +285,39 @@ export async function identity(req) {
   );
   if (!res.ok) {
     if ([401, 403].includes(res.status))
-      fail(401, "Sign in with Google", "UNAUTHORIZED");
+      fail(401, "Account sign-in required", "UNAUTHORIZED");
     throw Error("Auth unavailable");
   }
   const user = await res.json();
   const google = user.identities?.find((i) => i.provider === "google");
-  const profile = google?.identity_data;
-  const subject = profile?.sub || google?.id;
-  if (!subject) fail(401, "Google identity required", "UNAUTHORIZED");
+  const primaryIdentity =
+    google ||
+    user.identities?.find((i) => i.provider === "email") ||
+    user.identities?.[0];
+  const profile = primaryIdentity?.identity_data;
+  const meta = user.user_metadata || {};
+  const subject =
+    profile?.sub ||
+    primaryIdentity?.id ||
+    (user.email ? `email:${user.id}` : null);
+  if (!user.id || !subject) fail(401, "Account sign-in required", "UNAUTHORIZED");
+  const resolvedName =
+    [profile?.full_name, profile?.name, meta.full_name, meta.name]
+      .find((v) => typeof v === "string" && v.trim())
+      ?.trim() || (user.email ? user.email.split("@")[0] : "Participant");
+  const emailVerified = Boolean(
+    (google && profile?.email_verified !== false) ||
+      (user.email_confirmed_at && primaryIdentity?.provider !== "email") ||
+      profile?.email_verified === true,
+  );
   return {
     id: user.id,
     sub: subject,
-    name:
-      profile?.full_name ||
-      profile?.name ||
-      "Participant",
-    avatar: profile?.avatar_url || null,
+    provider: google ? "google" : primaryIdentity?.provider || "email",
+    name: resolvedName,
+    avatar: profile?.avatar_url || meta.avatar_url || null,
     email: user.email || null,
+    emailVerified,
     isAdminCookie: Boolean(cookieAdmin),
     adminEmail: cookieAdmin?.email || null,
   };

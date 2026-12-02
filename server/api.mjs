@@ -21,6 +21,7 @@ import {
   createAdminSessionToken,
   adminCookieHeader,
   checkAdminLoginThrottle,
+  checkSignupThrottle,
   destroyCloudinaryAsset,
 } from "./core.mjs";
 import { feed, items, pollDTO, storyDTO } from "./feed.mjs";
@@ -51,6 +52,7 @@ const routes = [
   ["POST", "reports", "report"],
   ["POST", "moderation", "moderate"],
   ["POST", "cloudinary/sign", "sign"],
+  ["POST", "auth/signup", "authSignup"],
   ["GET", "admin/session", "adminSession"],
   ["POST", "admin/login", "adminLogin"],
   ["POST", "admin/logout", "adminLogout"],
@@ -128,11 +130,11 @@ async function run(sql, route, b, actor, url, headers, verifiedAsset) {
   if (adminActions.has(action) || (action === "feed" && isAdminActor(actor))) {
     if (!actor) fail(401, "Super Admin authentication required", "UNAUTHORIZED");
   } else if (!uid && !publicActions.has(action)) {
-    fail(401, "Sign in with Google", "UNAUTHORIZED");
+    fail(401, "Account sign-in required", "UNAUTHORIZED");
   }
   await sql`set local search_path = wall,public`;
   if (actor && uid && !route.readOnly)
-    await sql`insert into users(id,provider_subject,display_name,avatar_url,email) values(${uid},${actor.sub},${actor.name},${actor.avatar},${actor.email}) on conflict(id) do update set display_name=excluded.display_name,avatar_url=excluded.avatar_url,email=excluded.email where (users.display_name,users.avatar_url,users.email) is distinct from (excluded.display_name,excluded.avatar_url,excluded.email)`;
+    await sql`insert into users(id,oauth_provider,provider_subject,display_name,avatar_url,email) values(${uid},${actor.provider || "google"},${actor.sub},${actor.name},${actor.avatar},${actor.email}) on conflict(id) do update set oauth_provider=excluded.oauth_provider,display_name=excluded.display_name,avatar_url=excluded.avatar_url,email=excluded.email where (users.oauth_provider,users.display_name,users.avatar_url,users.email) is distinct from (excluded.oauth_provider,excluded.display_name,excluded.avatar_url,excluded.email)`;
   if (action === "discover") {
     const query = (url.searchParams.get("q") || "").trim();
     const rooms = await sql`
@@ -598,6 +600,76 @@ export async function handle(req, { params }) {
       if (!body || typeof body !== "object" || Array.isArray(body))
         fail(400, "Expected a JSON object");
     }
+    if (route.action === "authSignup") {
+      const throttle = checkSignupThrottle(req, body.email);
+      const fullName = string(body.full_name, 80);
+      const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      const password = typeof body.password === "string" ? body.password : "";
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+        fail(400, "Please enter a valid email address.");
+      }
+      if (password.length < 6 || password.length > 128) {
+        fail(400, "Password must be at least 6 characters.");
+      }
+      throttle.recordFailure();
+      const userId = randomUUID();
+      const identityId = randomUUID();
+      try {
+        await db().begin(async (sql) => {
+          const [existing] = await sql`
+            select id from auth.users where lower(email) = ${email} limit 1
+          `;
+          if (existing) {
+            fail(409, "An account with this email already exists. Please sign in.", "CONFLICT");
+          }
+          const appMeta = { provider: "email", providers: ["email"] };
+          const userMeta = { full_name: fullName, email, email_verified: true };
+          const idData = { sub: userId, email, email_verified: true, phone_verified: false };
+          await sql`
+            insert into auth.users(
+              instance_id, id, aud, role, email, encrypted_password,
+              email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+              created_at, updated_at, confirmation_token, recovery_token,
+              email_change, email_change_token_new, phone_change,
+              phone_change_token, reauthentication_token, is_sso_user, is_anonymous
+            ) values (
+              ${"00000000-0000-0000-0000-000000000000"}::uuid,
+              ${userId}::uuid,
+              'authenticated',
+              'authenticated',
+              ${email},
+              extensions.crypt(${password}, extensions.gen_salt('bf', 10)),
+              now(),
+              ${sql.json(appMeta)},
+              ${sql.json(userMeta)},
+              now(), now(), '', '', '', '', '', '', '', false, false
+            )
+          `;
+          await sql`
+            insert into auth.identities(
+              id, user_id, provider_id, provider, identity_data,
+              last_sign_in_at, created_at, updated_at
+            ) values (
+              ${identityId}::uuid,
+              ${userId}::uuid,
+              ${userId},
+              'email',
+              ${sql.json(idData)},
+              now(), now(), now()
+            )
+          `;
+        });
+      } catch (err) {
+        if (err?.code === "23505") {
+          fail(409, "An account with this email already exists. Please sign in.", "CONFLICT");
+        }
+        throw err;
+      }
+      return Response.json(
+        { user: { id: userId, email }, confirmed: true },
+        { headers },
+      );
+    }
     if (route.action === "adminLogin") {
       const throttle = checkAdminLoginThrottle(req, body.email);
       const email = verifyAdminCredentials(body.email, body.password);
@@ -617,7 +689,7 @@ export async function handle(req, { params }) {
     const actor = await identity(req);
     let verifiedAsset;
     if (["entry", "post"].includes(route.action)) {
-      if (!actor?.id) fail(401, "Sign in with Google", "UNAUTHORIZED");
+      if (!actor?.id) fail(401, "Account sign-in required", "UNAUTHORIZED");
       verifiedAsset = await verifyAsset(actor.id, body);
     }
     const result = await db().begin((sql) =>

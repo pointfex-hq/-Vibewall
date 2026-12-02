@@ -9,7 +9,8 @@ import { THEMES, THEME_KEYS } from "@/lib/themes";
 import { api } from "@/lib/api";
 import { fireRoomConfetti } from "@/lib/confetti";
 import { formatRoomExpiry } from "@/lib/room-time";
-import { getCurrentUser, signInWithGoogle, signOut } from "@/lib/supabase";
+import { signInWithGoogle, signOut } from "@/lib/supabase";
+import { useAuth } from "@/lib/auth";
 import RoomSearch from "@/components/RoomSearch";
 import ThemeWrapper from "@/components/ThemeWrapper";
 import QrScannerModal from "@/components/QrScannerModal";
@@ -24,8 +25,9 @@ import {
 
 export default function LandingHostPortal() {
   const router = useRouter();
-  const [currentUser, setCurrentUser] = useState<any>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const auth = useAuth();
+  const currentUser = auth.user;
+  const authReady = auth.isReady;
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
 
@@ -85,15 +87,13 @@ export default function LandingHostPortal() {
   };
 
   useEffect(() => {
-    getCurrentUser()
-      .then((user) => {
-        setCurrentUser(user);
-        void fetchUserWorkspace(user);
-      })
-      .catch(() => setAuthError("Could not check your sign-in."))
-      .finally(() => setAuthReady(true));
     fetchActiveRooms();
   }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    void fetchUserWorkspace(currentUser);
+  }, [authReady, currentUser?.id]);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,25 +122,29 @@ export default function LandingHostPortal() {
     }
   };
 
-  const handleAuth = async () => {
+  const handleSignOut = async () => {
     setAuthBusy(true);
     setAuthError("");
     try {
-      if (currentUser) {
-        const { error } = await signOut();
-        if (error) throw error;
-        setCurrentUser(null);
-        setMyRooms([]);
-        setIsSuperAdmin(false);
-      } else if (await signInWithGoogle() === "signed-in") {
-        const user = await getCurrentUser();
-        setCurrentUser(user);
-        void fetchUserWorkspace(user);
-      } else {
-        return;
-      }
+      const { error } = await signOut();
+      if (error) throw error;
+      setMyRooms([]);
+      setIsSuperAdmin(false);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Authentication failed. Please try again.");
+      setAuthError(err instanceof Error ? err.message : "Sign out failed. Please try again.");
+    }
+    setAuthBusy(false);
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const state = await signInWithGoogle();
+      if (state === "redirecting") return;
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Google sign-in failed. Please try again.");
     }
     setAuthBusy(false);
   };
@@ -187,7 +191,7 @@ export default function LandingHostPortal() {
                     />
                   </div>
                   <button
-                    onClick={handleAuth}
+                    onClick={handleSignOut}
                     disabled={!authReady || authBusy}
                     aria-label="Sign Out"
                     className="inline-flex items-center gap-1.5 rounded-full border border-outline/70 bg-surface px-2.5 py-1.5 text-xs font-bold text-on-surface-variant transition-colors hover:text-on-surface sm:px-3.5"
@@ -197,14 +201,28 @@ export default function LandingHostPortal() {
                   </button>
                 </div>
               ) : (
-                <button
-                  onClick={handleAuth}
-                  disabled={!authReady || authBusy}
-                  className="figma-primary-btn px-3.5 py-2 text-xs sm:px-4"
-                >
-                  <Icon name="login" size={15} />
-                  <span>Continue with Google</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/signin"
+                    className="figma-card inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold hover:border-primary/60"
+                  >
+                    <span>Sign In</span>
+                  </Link>
+                  <Link
+                    href="/signup"
+                    className="figma-card hidden items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold text-primary hover:border-primary/60 sm:inline-flex"
+                  >
+                    <span>Create Account</span>
+                  </Link>
+                  <button
+                    onClick={handleGoogleSignIn}
+                    disabled={!authReady || authBusy}
+                    className="figma-primary-btn px-3.5 py-2 text-xs sm:px-4"
+                  >
+                    <Icon name="login" size={15} />
+                    <span>Continue with Google</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -552,8 +570,8 @@ export default function LandingHostPortal() {
               />
               <StepCard
                 number="2"
-                title="Guests Scan & Pin"
-                description="No app, no sign-up friction. Guests scan, drop photos, notes and votes in seconds."
+                title="Scan & Pin Moments"
+                description="Scan any room QR, sign in with your account, and drop photos, notes, and votes in seconds."
               />
               <StepCard
                 number="3"
@@ -611,16 +629,30 @@ export default function LandingHostPortal() {
               {authReady && !currentUser && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/10 p-3 text-xs">
                   <span className="font-semibold text-on-surface">
-                    Sign in with Google to save and manage your room.
+                    Sign in or create an account to save and manage your room.
                   </span>
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => void handleAuth()}
-                    className="figma-primary-btn px-3 py-1.5 text-xs"
-                  >
-                    Continue with Google
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href="/signin"
+                      className="figma-card px-3 py-1.5 text-xs font-bold hover:border-primary/60"
+                    >
+                      Sign In
+                    </Link>
+                    <Link
+                      href="/signup"
+                      className="figma-card px-3 py-1.5 text-xs font-bold text-primary hover:border-primary/60"
+                    >
+                      Create Account
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="figma-primary-btn px-3 py-1.5 text-xs"
+                    >
+                      Continue with Google
+                    </button>
+                  </div>
                 </div>
               )}
 

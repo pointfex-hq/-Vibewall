@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { getAuthState, signInWithGoogle } from "@/lib/supabase";
 import { Icon } from "@/components/icons";
 
@@ -17,47 +19,46 @@ interface AuthRequiredModalProps {
 
 /**
  * Shared "Sign in to Join the Vibe" prompt used by every interactive
- * action on the live wall and related surfaces. Guests browsing as
- * read-only can close it at any time; only a Google sign-in unlocks the
- * protected actions.
+ * action on the live wall and related surfaces.
  */
 export default function AuthRequiredModal({
   isOpen,
   onClose,
   onAuthenticated,
 }: AuthRequiredModalProps) {
+  const pathname = usePathname() || "/";
+  const [returnTo, setReturnTo] = useState(pathname);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState("");
 
   const primaryRef = useRef<HTMLButtonElement>(null);
 
-  // Focus management: focus the primary action when the modal opens and
-  // show the loading state while the OAuth flow is in progress.
   useEffect(() => {
     if (!isOpen) return;
     setAuthError("");
     setIsSigningIn(false);
+    setReturnTo(
+      typeof window !== "undefined"
+        ? window.location.pathname + window.location.search
+        : pathname,
+    );
     const timer = setTimeout(() => primaryRef.current?.focus(), 150);
     return () => clearTimeout(timer);
-  }, [isOpen]);
+  }, [isOpen, pathname]);
 
   const handlePrimary = async () => {
     if (isSigningIn) return;
     setAuthError("");
     setIsSigningIn(true);
     try {
-      // Preserve the current room code & intended destination through OAuth.
-      // Passing the current URL also reloads the mock session so shared auth
-      // state (useAuth) is refreshed after sign-in.
       if (
         (await signInWithGoogle(
-          typeof window !== "undefined" ? window.location.href : undefined
+          typeof window !== "undefined" ? window.location.href : undefined,
         )) === "redirecting"
       )
         return;
       const state = await getAuthState();
       if (!state.isAuthenticated) {
-        // OAuth was cancelled or no session was established.
         setAuthError("Google sign-in didn't complete. Please try again.");
         setIsSigningIn(false);
         return;
@@ -67,9 +68,7 @@ export default function AuthRequiredModal({
       if (resumed !== false) onClose();
     } catch (err: any) {
       setIsSigningIn(false);
-      setAuthError(
-        err?.message || "Google sign-in failed. Please try again."
-      );
+      setAuthError(err?.message || "Google sign-in failed. Please try again.");
     }
   };
 
@@ -146,8 +145,8 @@ export default function AuthRequiredModal({
           id="auth-required-desc"
           className="font-body text-sm text-on-surface-variant leading-relaxed"
         >
-          You&#39;re currently viewing this room as a guest. Sign in with Google
-          to share photos, post notes, like memories, and vote in polls.
+          Sign in or create an account to share photos, post notes, like
+          memories, and vote in polls.
         </p>
 
         {/* Primary: Google sign-in */}
@@ -170,16 +169,25 @@ export default function AuthRequiredModal({
           )}
         </button>
 
-        {/* Secondary: continue browsing as guest */}
-        <button
-          onClick={onClose}
-          className="w-full py-3 px-4 rounded-2xl font-heading font-bold text-sm bg-surface-container border border-outline/50 text-on-surface hover:text-primary hover:border-primary/40 transition-all active:scale-[0.99] flex items-center justify-center gap-2"
-        >
-          <Icon name="visibility" size={18} />
-          <span>Continue Browsing as Guest</span>
-        </button>
+        {/* Email & registration fallback links */}
+        <div className="flex items-center justify-center gap-2 text-xs text-on-surface-variant">
+          <Link
+            href={`/signin?returnTo=${encodeURIComponent(returnTo)}`}
+            onClick={onClose}
+            className="font-bold text-primary hover:underline"
+          >
+            Sign in with Email
+          </Link>
+          <span>•</span>
+          <Link
+            href={`/signup?returnTo=${encodeURIComponent(returnTo)}`}
+            onClick={onClose}
+            className="font-bold text-primary hover:underline"
+          >
+            Create Account
+          </Link>
+        </div>
 
-        {/* Error state */}
         {authError && (
           <div
             role="alert"
