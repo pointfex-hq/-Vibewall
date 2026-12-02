@@ -7,6 +7,7 @@ import Link from "next/link";
 import { RoomDTO } from "@/types/vibewall";
 import { api } from "@/lib/api";
 import { signInWithGoogle } from "@/lib/supabase";
+import { THEMES } from "@/lib/themes";
 import { useAuth } from "@/lib/auth";
 import ThemeWrapper from "@/components/ThemeWrapper";
 import ErrorState from "@/components/ErrorState";
@@ -36,6 +37,7 @@ function RoomGate({ roomCode }: { roomCode: string }) {
     isNetwork?: boolean;
   } | null>(null);
   const [manualCode, setManualCode] = useState(roomCode);
+  const [guestPreviewOpen, setGuestPreviewOpen] = useState(false);
 
   const active = useRef(false);
 
@@ -363,13 +365,24 @@ function RoomGate({ roomCode }: { roomCode: string }) {
                         <span>Continue with Google to Enter</span>
                       </button>
                       <button
-                        onClick={() => setMode("preview")}
-                        className="figma-card flex-1 px-4 py-2.5 text-xs font-bold text-on-surface transition-colors hover:border-primary/60"
+                        type="button"
+                        onClick={() => setGuestPreviewOpen((prev) => !prev)}
+                        className="figma-card flex-1 px-4 py-2.5 text-xs font-bold text-on-surface transition-colors hover:border-primary/60 inline-flex items-center justify-center gap-1.5"
                       >
                         <Icon name="visibility" size={18} />
                         <span>Preview as Read-Only Guest</span>
                       </button>
                     </div>
+                    {guestPreviewOpen && (
+                      <div className="mt-2 rounded-2xl border border-outline/40 bg-surface-container-lowest p-4 text-left">
+                        <p className="font-heading text-xs font-bold text-primary">
+                          Guest Read-Only Preview • {THEMES[room.theme]?.name || room.theme}
+                        </p>
+                        <p className="mt-1 text-xs text-on-surface-variant">
+                          Verify with Google above to join <strong className="text-on-surface">{room.title}</strong>, view all live Polaroids, vote in polls, and post your own wishes.
+                        </p>
+                      </div>
+                    )}
                   </>
                 )}
               </div>

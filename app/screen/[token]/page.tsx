@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -8,6 +8,7 @@ import { roomQrDataUrl } from "@/lib/room-qr";
 import { ScreenResponse, RoomDTO } from "@/types/vibewall";
 import { api } from "@/lib/api";
 import { subscribeToRoom } from "@/lib/supabase";
+import { applyRealtimePollUpdate } from "@/lib/poll-sync";
 import ThemeWrapper from "@/components/ThemeWrapper";
 import ErrorState from "@/components/ErrorState";
 import { Icon } from "@/components/icons";
@@ -56,9 +57,12 @@ export default function VenueDisplayPage() {
     if (screenToken) loadScreen();
   }, [screenToken]);
 
+  const retiredPollsRef = useRef<Set<string>>(new Set());
+
   // Realtime synchronization for Venue Display
   useEffect(() => {
     if (!screenData?.room?.id) return;
+    const retired = retiredPollsRef.current;
 
     const unsubscribe = subscribeToRoom(screenData.room.id, {
       onRoomClosed: () => setLoadError({ message: "Room is closed" }),
@@ -133,7 +137,14 @@ export default function VenueDisplayPage() {
         });
       },
       onPollUpdated: ({ poll }) => {
-        setScreenData((prev) => (prev ? { ...prev, active_poll: poll } : prev));
+        setScreenData((prev) =>
+          prev
+            ? {
+                ...prev,
+                active_poll: applyRealtimePollUpdate(prev.active_poll, poll, retired, false),
+              }
+            : prev
+        );
       },
       onThemeUpdated: ({ theme }) => {
         setScreenData((prev) =>
@@ -219,7 +230,7 @@ export default function VenueDisplayPage() {
 
   return (
     <ThemeWrapper themeKey={screenData.room.theme}>
-      <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-surface text-on-surface flex flex-col p-6 lg:p-8 select-none">
+      <div className="fixed inset-0 w-screen h-screen overflow-hidden bg-transparent text-on-surface flex flex-col p-6 lg:p-8 select-none">
         {/* Top Header Bar */}
         <header className="flex items-center justify-between pb-4 border-b border-outline/30 shrink-0">
           <div className="flex items-center gap-3">

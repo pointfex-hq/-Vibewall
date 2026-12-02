@@ -8,9 +8,12 @@ import { ThemeKey, RoomDTO } from "@/types/vibewall";
 import { THEMES, THEME_KEYS } from "@/lib/themes";
 import { api } from "@/lib/api";
 import { fireRoomConfetti } from "@/lib/confetti";
+import { formatRoomExpiry } from "@/lib/room-time";
 import { getCurrentUser, signInWithGoogle, signOut } from "@/lib/supabase";
 import RoomSearch from "@/components/RoomSearch";
 import ThemeWrapper from "@/components/ThemeWrapper";
+import QrScannerModal from "@/components/QrScannerModal";
+import RoomQrModal from "@/components/RoomQrModal";
 import { Icon } from "@/components/icons";
 import {
   BrandMark,
@@ -28,14 +31,20 @@ export default function LandingHostPortal() {
 
   // Create room modal state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [qrModalRoom, setQrModalRoom] = useState<RoomDTO | null>(null);
   const [roomTitle, setRoomTitle] = useState("");
   const [selectedTheme, setSelectedTheme] = useState<ThemeKey>("midnight-neon");
   const [expiresInHours, setExpiresInHours] = useState<number>(24);
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState("");
 
-  // Active rooms state
+  // Active & creator rooms state
   const [activeRooms, setActiveRooms] = useState<RoomDTO[]>([]);
+  const [myRooms, setMyRooms] = useState<RoomDTO[]>([]);
+  const [myRoomsLoading, setMyRoomsLoading] = useState(false);
+  const [myRoomsError, setMyRoomsError] = useState("");
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [isLoadingRooms, setIsLoadingRooms] = useState(true);
   const [roomsError, setRoomsError] = useState<{ message: string; isNetwork?: boolean } | null>(null);
 
@@ -56,9 +65,31 @@ export default function LandingHostPortal() {
     }
   };
 
+  const fetchUserWorkspace = async (user: any) => {
+    api.getAdminSession().then((s) => setIsSuperAdmin(Boolean(s.is_admin))).catch(() => setIsSuperAdmin(false));
+    if (!user) {
+      setMyRooms([]);
+      setMyRoomsError("");
+      setMyRoomsLoading(false);
+      return;
+    }
+    setMyRoomsLoading(true);
+    setMyRoomsError("");
+    api
+      .getMyRooms()
+      .then(setMyRooms)
+      .catch((err: any) => {
+        setMyRoomsError(err?.message || "Could not load your created rooms.");
+      })
+      .finally(() => setMyRoomsLoading(false));
+  };
+
   useEffect(() => {
     getCurrentUser()
-      .then(setCurrentUser)
+      .then((user) => {
+        setCurrentUser(user);
+        void fetchUserWorkspace(user);
+      })
       .catch(() => setAuthError("Could not check your sign-in."))
       .finally(() => setAuthReady(true));
     fetchActiveRooms();
@@ -99,8 +130,12 @@ export default function LandingHostPortal() {
         const { error } = await signOut();
         if (error) throw error;
         setCurrentUser(null);
+        setMyRooms([]);
+        setIsSuperAdmin(false);
       } else if (await signInWithGoogle() === "signed-in") {
-        setCurrentUser(await getCurrentUser());
+        const user = await getCurrentUser();
+        setCurrentUser(user);
+        void fetchUserWorkspace(user);
       } else {
         return;
       }
@@ -131,6 +166,15 @@ export default function LandingHostPortal() {
             <div className="flex items-center gap-2.5">
               {currentUser ? (
                 <div className="flex items-center gap-2">
+                  {isSuperAdmin && (
+                    <Link
+                      href="/admin"
+                      className="figma-card inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-primary hover:border-primary/60"
+                    >
+                      <Icon name="shield" size={14} />
+                      <span className="hidden sm:inline">Super Admin</span>
+                    </Link>
+                  )}
                   <div className="relative h-9 w-9 overflow-hidden rounded-full ring-2 ring-primary/30">
                     <Image
                       src={
@@ -205,7 +249,7 @@ export default function LandingHostPortal() {
                 </a>
               </div>
 
-              <RoomSearch />
+              <RoomSearch onOpenScanner={() => setIsScannerOpen(true)} />
             </div>
 
             {/* Quilt preview — the two tilted polaroids from the Figma hero. */}
@@ -242,6 +286,106 @@ export default function LandingHostPortal() {
               </div>
             </div>
           </section>
+
+          {/* ------------------------ Creator's Recent Rooms -------------------- */}
+          {currentUser && (
+            <section className="flex flex-col gap-4">
+              <SectionHeading
+                eyebrow="Your Host Panel"
+                title="My Created Rooms"
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setIsCreateOpen(true)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline"
+                  >
+                    <Icon name="add_circle" size={15} />
+                    <span>New Room</span>
+                  </button>
+                }
+              />
+
+              {myRoomsLoading ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {[0, 1].map((i) => (
+                    <div key={i} className="figma-card h-24 animate-pulse p-4" />
+                  ))}
+                </div>
+              ) : myRoomsError ? (
+                <div className="figma-card flex flex-wrap items-center justify-between gap-3 border-danger/30 bg-danger/5 p-4">
+                  <p className="text-xs font-semibold text-danger">{myRoomsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void fetchUserWorkspace(currentUser)}
+                    className="figma-card px-3 py-1.5 text-xs font-bold"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : myRooms.length === 0 ? (
+                <div className="figma-card flex flex-wrap items-center justify-between gap-3 p-4">
+                  <p className="text-xs font-semibold text-on-surface-variant">
+                    You haven&apos;t launched an event room yet. Create one to manage themes, QR invites, and live walls.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreateOpen(true)}
+                    className="figma-primary-btn px-4 py-2 text-xs"
+                  >
+                    Create Your First Room
+                  </button>
+                </div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {myRooms.map((room) => (
+                    <div key={room.id} className="figma-card flex flex-col justify-between gap-3 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h3 className="truncate font-heading text-sm font-extrabold text-on-surface">
+                              {room.title}
+                            </h3>
+                            <span
+                              className={`figma-pill ${
+                                room.status === "open" ? "bg-emerald-600 text-white" : "bg-danger text-white"
+                              }`}
+                            >
+                              {room.status.toUpperCase()}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-on-surface-variant">
+                            #{room.code} • {THEMES[room.theme]?.name || room.theme} • {formatRoomExpiry(room.expires_at, room.status)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/r/${room.code}/wall`}
+                          className="figma-primary-btn px-3 py-1.5 text-xs"
+                        >
+                          Open Wall
+                        </Link>
+                        <Link
+                          href={`/host/${room.code}`}
+                          className="figma-card px-3 py-1.5 text-xs font-bold hover:border-primary/60"
+                        >
+                          Host Panel
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setQrModalRoom(room)}
+                          className="figma-card inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold hover:border-primary/60"
+                        >
+                          <Icon name="qr_code" size={14} className="text-primary" />
+                          <span>QR</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* -------------------------- Featured rooms ------------------------- */}
           <section id="live-walls" className="flex flex-col gap-4">
@@ -317,16 +461,28 @@ export default function LandingHostPortal() {
                         <span className="figma-pill bg-danger text-white">LIVE</span>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-on-surface-variant">
-                        {room.code} • {room.theme ? room.theme.replace("-", " ") : "Midnight Katha"}
+                        #{room.code} • {THEMES[room.theme]?.name || room.theme} • {formatRoomExpiry(room.expires_at, room.status)}
+                        {room.owner_name ? ` • by ${room.owner_name}` : ""}
                       </p>
                     </div>
-                    <Link
-                      href={`/r/${room.code}`}
-                      aria-label={`Open ${room.code}`}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-outline/60 text-primary transition-colors hover:bg-primary-container"
-                    >
-                      <Icon name="arrow_forward" size={18} />
-                    </Link>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQrModalRoom(room)}
+                        aria-label={`Show QR code for ${room.code}`}
+                        title={`Show QR for #${room.code}`}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-outline/60 text-on-surface-variant transition-colors hover:border-primary/50 hover:bg-primary-container hover:text-primary"
+                      >
+                        <Icon name="qr_code" size={17} />
+                      </button>
+                      <Link
+                        href={`/r/${room.code}`}
+                        aria-label={`Open ${room.code}`}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-outline/60 text-primary transition-colors hover:bg-primary-container"
+                      >
+                        <Icon name="arrow_forward" size={18} />
+                      </Link>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -340,7 +496,7 @@ export default function LandingHostPortal() {
               title="6 Heritage & Festival Themes"
               action={
                 <span className="text-xs font-bold text-on-surface-variant">
-                  Midnight Katha, Minimal Paper, Campus Sunset, Emerald Fest & more
+                  Click any theme to preview its architectural wall
                 </span>
               }
             />
@@ -353,24 +509,31 @@ export default function LandingHostPortal() {
                     key={key}
                     type="button"
                     onClick={() => setSelectedTheme(key)}
-                    className={`figma-card flex flex-col items-center gap-2 p-3 text-center transition-all active:scale-95 ${
-                      isActive ? "ring-2 ring-primary" : "hover:border-primary/50"
+                    className={`group flex flex-col items-center gap-2 rounded-2xl border p-3.5 text-center shadow-figma transition-all hover:-translate-y-0.5 active:scale-95 ${
+                      isActive ? "ring-2 ring-primary shadow-xl" : "hover:border-primary/50"
                     }`}
-                    style={{ backgroundColor: t.card }}
+                    style={{
+                      backgroundColor: t.bg,
+                      borderColor: isActive ? t.accent : t.border,
+                      backgroundImage: `radial-gradient(circle at 80% 15%, ${t.ambientPrimary} 0, transparent 70%)`,
+                    }}
                     aria-pressed={isActive}
                     title={t.name}
                   >
-                    <span className="h-6 w-6 rounded-full border border-black/5 shadow-sm" style={{ backgroundColor: t.accent }} />
+                    <span
+                      className="h-7 w-7 rounded-full border border-white/25 shadow-md transition-transform group-hover:scale-110"
+                      style={{ backgroundColor: t.accent }}
+                    />
                     {/* Full name is rendered via CSS content so the showcase does not
                         duplicate the modal's theme buttons in the accessibility tree. */}
                     <span
                       data-name={t.name}
                       aria-hidden="true"
-                      className="font-heading text-[11px] font-extrabold before:content-[attr(data-name)]"
+                      className="font-heading text-xs font-extrabold before:content-[attr(data-name)]"
                       style={{ color: t.text }}
                     />
-                    <span className="text-[10px] leading-tight" style={{ color: t.muted }}>
-                      {t.name.split(" ")[0]}
+                    <span className="text-[11px] font-semibold leading-tight" style={{ color: t.muted }}>
+                      {t.archLabel}
                     </span>
                   </button>
                 );
@@ -401,6 +564,21 @@ export default function LandingHostPortal() {
           </section>
         </main>
 
+        <footer className="mt-auto border-t border-outline/40 bg-surface/60 px-4 py-5">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 text-xs text-on-surface-variant">
+            <span className="font-heading font-semibold">
+              VibeWall • Living Memory Walls for Campus Events &amp; Festivals
+            </span>
+            <Link
+              href="/admin"
+              className="inline-flex items-center gap-1.5 font-semibold text-on-surface-variant transition-colors hover:text-primary"
+            >
+              <Icon name="shield" size={14} />
+              <span>Platform Admin</span>
+            </Link>
+          </div>
+        </footer>
+
         {/* --------------------------- Create modal --------------------------- */}
         {isCreateOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3B2929]/60 p-4 backdrop-blur-sm animate-in fade-in duration-200">
@@ -427,6 +605,22 @@ export default function LandingHostPortal() {
                 <div className="flex items-center gap-2 rounded-xl border border-danger/30 bg-danger/10 p-3 text-xs font-semibold text-danger">
                   <Icon name="error" size={18} />
                   <span>{createError}</span>
+                </div>
+              )}
+
+              {authReady && !currentUser && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/10 p-3 text-xs">
+                  <span className="font-semibold text-on-surface">
+                    Sign in with Google to save and manage your room.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleAuth()}
+                    className="figma-primary-btn px-3 py-1.5 text-xs"
+                  >
+                    Continue with Google
+                  </button>
                 </div>
               )}
 
@@ -486,19 +680,23 @@ export default function LandingHostPortal() {
                               ? "border-primary ring-2 ring-primary/40 shadow-md"
                               : "border-outline/50 hover:border-outline"
                           }`}
-                          style={{ backgroundColor: t.card }}
+                          style={{
+                            backgroundColor: t.bg,
+                            borderColor: isSelected ? t.accent : t.border,
+                            backgroundImage: `radial-gradient(circle at 85% 20%, ${t.ambientPrimary} 0, transparent 70%)`,
+                          }}
                         >
                           <div className="flex items-center justify-between">
                             <span className="font-heading text-xs font-bold" style={{ color: t.text }}>
                               {t.name}
                             </span>
                             <span
-                              className="h-3.5 w-3.5 rounded-full border border-black/10"
+                              className="h-3.5 w-3.5 rounded-full border border-white/25 shadow-sm"
                               style={{ backgroundColor: t.accent }}
                             />
                           </div>
-                          <p className="line-clamp-1 text-[10px]" style={{ color: t.muted }}>
-                            {t.description}
+                          <p className="line-clamp-1 text-[10px] font-semibold" style={{ color: t.muted }}>
+                            {t.archLabel}
                           </p>
                         </button>
                       );
@@ -527,6 +725,17 @@ export default function LandingHostPortal() {
             </div>
           </div>
         )}
+        {/* ---------------------------- QR Modals ----------------------------- */}
+        <QrScannerModal
+          isOpen={isScannerOpen}
+          onClose={() => setIsScannerOpen(false)}
+        />
+        <RoomQrModal
+          isOpen={Boolean(qrModalRoom)}
+          onClose={() => setQrModalRoom(null)}
+          roomCode={qrModalRoom?.code || ""}
+          roomTitle={qrModalRoom?.title}
+        />
       </div>
     </ThemeWrapper>
   );

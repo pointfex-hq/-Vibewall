@@ -10,10 +10,13 @@ import { Icon } from "@/components/icons";
 function extractRoomCode(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
+  if (/^#[A-Za-z0-9]{4,12}$/.test(trimmed)) {
+    return trimmed.slice(1).toUpperCase();
+  }
   try {
     const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
     const parsed = new URL(trimmed, base);
-    const match = parsed.pathname.match(/^\/r\/([^/]+)\/?$/i);
+    const match = parsed.pathname.match(/^\/r\/([^/]+)(?:\/wall)?\/?$/i);
     if (match?.[1] && (trimmed.includes("://") || trimmed.startsWith("/r/"))) {
       return decodeURIComponent(match[1]).toUpperCase();
     }
@@ -23,7 +26,11 @@ function extractRoomCode(input: string): string | null {
   return null;
 }
 
-export default function RoomSearch() {
+export default function RoomSearch({
+  onOpenScanner,
+}: {
+  onOpenScanner?: () => void;
+}) {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<RoomDTO[]>([]);
@@ -74,30 +81,45 @@ export default function RoomSearch() {
       <label htmlFor="room-search" className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
         Find a live room
       </label>
-      <div className="relative">
-        <input
-          id="room-search"
-          type="text"
-          placeholder="Enter Room Code or event name"
-          value={query}
-          onChange={(event) => {
-            latestSearch.current++;
-            setQuery(event.target.value);
-            setMatches([]);
-            setMessage("");
-            setSearching(false);
-          }}
-          aria-describedby="room-search-status"
-          className="w-full rounded-full border border-outline/70 bg-surface py-3 pl-4 pr-12 text-sm font-bold text-on-surface outline-none placeholder:font-normal placeholder:text-on-surface-variant/60 focus:border-primary"
-        />
-        <button
-          type="submit"
-          aria-label="Find room"
-          disabled={searching}
-          className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-on-primary hover:scale-105 disabled:opacity-60"
-        >
-          <Icon name="arrow_forward" size={18} />
-        </button>
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <input
+            id="room-search"
+            type="text"
+            placeholder="Enter Room Code or event name"
+            value={query}
+            onChange={(event) => {
+              latestSearch.current++;
+              setQuery(event.target.value);
+              setMatches([]);
+              setMessage("");
+              setSearching(false);
+            }}
+            aria-describedby="room-search-status"
+            className="w-full rounded-full border border-outline/70 bg-surface py-3 pl-4 pr-12 text-sm font-bold text-on-surface outline-none placeholder:font-normal placeholder:text-on-surface-variant/60 focus:border-primary"
+          />
+          <button
+            type="submit"
+            aria-label="Find room"
+            disabled={searching}
+            className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-on-primary hover:scale-105 disabled:opacity-60"
+          >
+            <Icon name="arrow_forward" size={18} />
+          </button>
+        </div>
+
+        {onOpenScanner && (
+          <button
+            type="button"
+            onClick={onOpenScanner}
+            aria-label="Scan Room QR Code"
+            title="Scan Room QR Code"
+            className="figma-card flex h-[46px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold text-on-surface transition-transform hover:scale-105 hover:border-primary/60"
+          >
+            <Icon name="qr_code_scanner" size={18} className="text-primary" />
+            <span className="hidden sm:inline">Scan QR</span>
+          </button>
+        )}
       </div>
       <p id="room-search-status" role="status" className="mt-1 text-xs font-semibold text-on-surface-variant">{message}</p>
       {matches.length > 0 && (
