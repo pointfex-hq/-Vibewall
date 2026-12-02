@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getAuthState, AuthStateResult } from "@/lib/supabase";
+import { getAuthState, AuthStateResult, supabase } from "@/lib/supabase";
 
 export interface AuthState {
   /** The authenticated user, or null while unauthenticated. */
@@ -20,8 +20,7 @@ export interface AuthState {
  *
  * Loads the session once on mount using the existing `getAuthState()`
  * mechanism (Supabase `getUser()` in real mode, persisted mock user in
- * mock mode). Pages use `isReady` to separate "session loading" from
- * "unauthenticated" states and `isAuthenticated` to gate protected actions.
+ * mock mode) and stays synchronized across sign-in/sign-out changes.
  */
 export function useAuth(): AuthState {
   const [auth, setAuth] = useState<AuthState>({
@@ -32,21 +31,33 @@ export function useAuth(): AuthState {
 
   useEffect(() => {
     let cancelled = false;
-    getAuthState()
-      .then((state) => {
-        if (cancelled) return;
-        setAuth({
-          user: state.user,
-          isAuthenticated: state.isAuthenticated,
-          isReady: true,
+    let seq = 0;
+    const syncAuth = () => {
+      const id = ++seq;
+      getAuthState()
+        .then((state) => {
+          if (cancelled || id !== seq) return;
+          setAuth({
+            user: state.user,
+            isAuthenticated: state.isAuthenticated,
+            isReady: true,
+          });
+        })
+        .catch(() => {
+          if (cancelled || id !== seq) return;
+          setAuth({ user: null, isAuthenticated: false, isReady: true });
         });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setAuth({ user: null, isAuthenticated: false, isReady: true });
-      });
+    };
+
+    syncAuth();
+    window.addEventListener("vibewall_auth_changed", syncAuth);
+    const { data } = supabase.auth.onAuthStateChange(() => {
+      syncAuth();
+    });
     return () => {
       cancelled = true;
+      window.removeEventListener("vibewall_auth_changed", syncAuth);
+      data?.subscription?.unsubscribe();
     };
   }, []);
 

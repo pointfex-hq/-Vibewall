@@ -50,6 +50,7 @@ export async function signInWithGoogle(redirectTo?: string): Promise<"redirectin
     };
     localStorage.removeItem("vibewall_mock_signed_out");
     localStorage.setItem("vibewall_mock_user", JSON.stringify(mockUser));
+    window.dispatchEvent(new CustomEvent("vibewall_auth_changed"));
     if (redirectTo) {
       window.location.assign(returnPath);
       return "redirecting";
@@ -76,6 +77,7 @@ export async function signOut() {
   if (typeof window !== "undefined") {
     if (isMockMode()) localStorage.setItem("vibewall_mock_signed_out", "true");
     localStorage.removeItem("vibewall_mock_user");
+    window.dispatchEvent(new CustomEvent("vibewall_auth_changed"));
   }
   if (getAuthMode() === "supabase") {
     // Real Supabase mode: clear the actual Supabase session.

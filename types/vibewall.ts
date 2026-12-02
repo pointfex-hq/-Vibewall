@@ -13,8 +13,60 @@ export interface RoomDTO {
   theme: ThemeKey;
   status: "open" | "closed" | "expired";
   expires_at: string;
+  created_at?: string;
+  owner_id?: string;
+  owner_name?: string;
   screen_token?: string;
   screen_url?: string;
+}
+
+export interface AdminUserDTO {
+  id: string;
+  display_name: string;
+  email: string | null;
+  avatar_url?: string | null;
+  oauth_provider: string;
+  rooms_count: number;
+  created_at: string;
+}
+
+export interface AdminRoomDTO extends RoomDTO {
+  owner_user_id: string;
+  owner_name: string;
+  owner_email: string | null;
+  posts_count: number;
+  notes_count: number;
+  reports_count: number;
+}
+
+export interface AdminFlaggedItemDTO {
+  target_type: "post" | "note";
+  target_id: string;
+  room_id: string;
+  room_code: string;
+  room_title: string;
+  author_name: string;
+  preview: string;
+  image_url?: string;
+  status: "approved" | "hidden";
+  report_count: number;
+  created_at: string;
+}
+
+export interface AdminOverviewResponse {
+  is_admin: boolean;
+  stats: {
+    total_users: number;
+    total_rooms: number;
+    open_rooms: number;
+    expired_or_closed_rooms: number;
+    total_posts: number;
+    total_notes: number;
+    flagged_items: number;
+  };
+  users: AdminUserDTO[];
+  rooms: AdminRoomDTO[];
+  flagged: AdminFlaggedItemDTO[];
 }
 
 export interface PostDTO {

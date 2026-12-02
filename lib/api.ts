@@ -1,4 +1,5 @@
 import {
+  AdminOverviewResponse,
   CreateRoomResponse,
   FeedResponse,
   JoinRoomResponse,
@@ -14,8 +15,7 @@ import {
   ThemeKey,
   UpdateRoomResponse,
 } from "@/types/vibewall";
-import { supabase } from "./supabase";
-import { mockDB, getMockStore } from "./mock-data";
+import { getCurrentUser, supabase } from "./supabase";
 import { isMockMode, isSupabaseConfigured } from "./config";
 
 const USE_MOCK = isMockMode();
@@ -24,12 +24,26 @@ async function getAuthHeader(): Promise<HeadersInit> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  // Attach the real Supabase access token only in real Supabase mode.
+  // Attach the real Supabase access token in real mode, or mock identity metadata in mock mode.
   if (!isMockMode() && isSupabaseConfigured()) {
     try {
       const { data } = await supabase.auth.getSession();
       if (data?.session?.access_token) {
         headers["Authorization"] = `Bearer ${data.session.access_token}`;
+      }
+    } catch {}
+  } else if (isMockMode() && typeof window !== "undefined") {
+    try {
+      const user = await getCurrentUser();
+      if (user?.id) {
+        headers["X-VW-Mock-User"] = encodeURIComponent(
+          JSON.stringify({
+            id: user.id,
+            email: user.email || null,
+            display_name: user.user_metadata?.full_name || "Event Creator",
+            avatar_url: user.user_metadata?.avatar_url || null,
+          })
+        );
       }
     } catch {}
   }
@@ -117,17 +131,15 @@ export const api = {
     return rooms;
   },
 
+  // 1c. GET /api/my-rooms - List rooms created by current user
+  async getMyRooms(): Promise<RoomDTO[]> {
+    const { rooms } = await request<{ rooms: RoomDTO[] }>("/api/my-rooms");
+    return rooms;
+  },
+
   // 2. GET /api/rooms/[code]
   async getRoomPreview(code: string): Promise<RoomPreviewResponse> {
-    const path = `/api/rooms/${encodeURIComponent(code)}`;
-    if (USE_MOCK) {
-      // The server owns room metadata across tabs. Keep the local feed store in sync.
-      type MockRoom = NonNullable<ReturnType<typeof mockDB.getRoom>>;
-      const preview = await request<RoomPreviewResponse & { room: MockRoom }>(path);
-      getMockStore().rooms.set(preview.room.code, preview.room);
-      return preview;
-    }
-    return request<RoomPreviewResponse>(path);
+    return request<RoomPreviewResponse>(`/api/rooms/${encodeURIComponent(code)}`);
   },
 
   // 3. POST /api/rooms/[code]/join
@@ -147,36 +159,7 @@ export const api = {
       rotate_screen_token?: boolean;
     }
   ): Promise<UpdateRoomResponse> {
-    if (USE_MOCK) {
-      const res = mockDB.updateRoom(code, updates);
-      if (res) {
-        if (typeof window !== "undefined") {
-          try {
-            await request<UpdateRoomResponse>(`/api/rooms/${code}`, {
-              method: "PATCH",
-              body: JSON.stringify(updates),
-            });
-          } catch {}
-        }
-        return res;
-      }
-      if (typeof window !== "undefined") {
-        const serverRes = await request<UpdateRoomResponse>(`/api/rooms/${code}`, {
-          method: "PATCH",
-          body: JSON.stringify(updates),
-        });
-        if (serverRes?.room) {
-          const store = getMockStore();
-          store.rooms.set(code.toUpperCase(), serverRes.room as any);
-        }
-        return serverRes;
-      }
-      const err = new Error("Room not found") as any;
-      err.status = 404;
-      err.code = "NOT_FOUND";
-      throw err;
-    }
-    return request<UpdateRoomResponse>(`/api/rooms/${code}`, {
+    return request<UpdateRoomResponse>(`/api/rooms/${encodeURIComponent(code)}`, {
       method: "PATCH",
       body: JSON.stringify(updates),
     });
@@ -184,54 +167,13 @@ export const api = {
 
   // 5. GET /api/rooms/[code]/feed
   async getFeed(code: string, includeHidden = false): Promise<FeedResponse> {
-    if (USE_MOCK) {
-      const room = mockDB.getRoom(code);
-      if (!room && typeof window !== "undefined") {
-        const query = includeHidden ? "?include_hidden=true" : "";
-        try {
-          return await request<FeedResponse>(`/api/rooms/${code}/feed${query}`);
-        } catch (err: any) {
-          throw err;
-        }
-      }
-      return mockDB.getFeed(code, includeHidden);
-    }
     const query = includeHidden ? "?include_hidden=true" : "";
-    return request<FeedResponse>(`/api/rooms/${code}/feed${query}`);
+    return request<FeedResponse>(`/api/rooms/${encodeURIComponent(code)}/feed${query}`);
   },
 
   // 6. GET /api/screen/[token]
   async getScreenData(token: string): Promise<ScreenResponse> {
-    if (USE_MOCK) {
-      let room = mockDB.getRoomByToken(token);
-      if (!room && typeof window !== "undefined") {
-        try {
-          const res = await request<ScreenResponse>(`/api/screen/${token}`);
-          if (res?.room) {
-            const store = getMockStore();
-            store.rooms.set(res.room.code.toUpperCase(), res.room as any);
-            return res;
-          }
-        } catch (err: any) {
-          throw err;
-        }
-      }
-      if (!room) {
-        const err = new Error("Screen token invalid or room not found") as any;
-        err.status = 404;
-        err.code = "NOT_FOUND";
-        throw err;
-      }
-      const feed = mockDB.getFeed(room.code, false);
-      return {
-        room,
-        posts: feed.posts,
-        pinned_notes: feed.pinned_notes,
-        notes: feed.notes,
-        active_poll: feed.active_poll,
-      };
-    }
-    return request<ScreenResponse>(`/api/screen/${token}`);
+    return request<ScreenResponse>(`/api/screen/${encodeURIComponent(token)}`);
   },
 
   // 7. POST /api/rooms/[code]/posts
@@ -245,11 +187,7 @@ export const api = {
       author_avatar?: string;
     }
   ): Promise<{ post: PostDTO }> {
-    if (USE_MOCK) {
-      const post = mockDB.createPost(code, data);
-      return { post };
-    }
-    return request<{ post: PostDTO }>(`/api/rooms/${code}/posts`, {
+    return request<{ post: PostDTO }>(`/api/rooms/${encodeURIComponent(code)}/posts`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -257,13 +195,9 @@ export const api = {
 
   // 8. POST /api/rooms/[code]/notes
   async createNote(code: string, body: string, authorName?: string): Promise<{ note: NoteDTO }> {
-    if (USE_MOCK) {
-      const note = mockDB.createNote(code, body, authorName);
-      return { note };
-    }
-    return request<{ note: NoteDTO }>(`/api/rooms/${code}/notes`, {
+    return request<{ note: NoteDTO }>(`/api/rooms/${encodeURIComponent(code)}/notes`, {
       method: "POST",
-      body: JSON.stringify({ body }),
+      body: JSON.stringify(authorName ? { body, author_name: authorName } : { body }),
     });
   },
 
@@ -272,11 +206,7 @@ export const api = {
     code: string,
     data: { question: string; options: string[] }
   ): Promise<{ poll: PollDTO }> {
-    if (USE_MOCK) {
-      const poll = mockDB.createPoll(code, data.question, data.options);
-      return { poll };
-    }
-    return request<{ poll: PollDTO }>(`/api/rooms/${code}/polls`, {
+    return request<{ poll: PollDTO }>(`/api/rooms/${encodeURIComponent(code)}/polls`, {
       method: "POST",
       body: JSON.stringify(data),
     });
@@ -284,14 +214,71 @@ export const api = {
 
   // 12. POST /api/polls/[pollId]/vote
   async votePoll(pollId: string, optionId: string): Promise<{ poll: PollDTO }> {
-    if (USE_MOCK) {
-      const poll = mockDB.votePoll(pollId, optionId);
-      if (!poll) throw new Error("Could not vote on poll");
-      return { poll };
-    }
-    return request<{ poll: PollDTO }>(`/api/polls/${pollId}/vote`, {
+    return request<{ poll: PollDTO }>(`/api/polls/${encodeURIComponent(pollId)}/vote`, {
       method: "POST",
       body: JSON.stringify({ option_id: optionId }),
+    });
+  },
+
+  // 12b. POST /api/polls/[pollId]/close
+  async closePoll(pollId: string): Promise<{ poll: PollDTO }> {
+    return request<{ poll: PollDTO }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+  },
+
+  // Admin APIs (enforced server-side via ADMIN_EMAILS / ADMIN_USER_IDS)
+  async getAdminOverview(): Promise<AdminOverviewResponse> {
+    return request<AdminOverviewResponse>("/api/admin/overview");
+  },
+
+  async adminUpdateRoom(
+    code: string,
+    updates: { theme?: ThemeKey; status?: "open" | "closed"; extend_hours?: number }
+  ): Promise<{ room: RoomDTO }> {
+    return request<{ room: RoomDTO }>(`/api/admin/rooms/${encodeURIComponent(code)}`, {
+      method: "PATCH",
+      body: JSON.stringify(updates),
+    });
+  },
+
+  async adminDeleteRoom(code: string): Promise<{ deleted: boolean; code: string }> {
+    return request<{ deleted: boolean; code: string }>(`/api/admin/rooms/${encodeURIComponent(code)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async adminModerate(payload: {
+    target_type: "post" | "note";
+    target_id: string;
+    action: "hide" | "restore" | "delete";
+  }): Promise<ModerationResponse> {
+    return request<ModerationResponse>("/api/admin/moderation", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getAdminSession(): Promise<{
+    is_admin: boolean;
+    email: string | null;
+    via: "cookie" | "oauth" | null;
+  }> {
+    return request("/api/admin/session");
+  },
+
+  async adminLogin(email: string, password: string): Promise<{ authenticated: boolean; email: string }> {
+    return request("/api/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+  },
+
+  async adminLogout(): Promise<{ authenticated: boolean }> {
+    return request("/api/admin/logout", {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   },
 
@@ -300,11 +287,6 @@ export const api = {
     targetType: "post" | "note",
     targetId: string
   ): Promise<{ liked: boolean; like_count: number }> {
-    if (USE_MOCK) {
-      const res = mockDB.toggleLike(targetType, targetId);
-      if (!res) throw new Error("Item not found");
-      return res;
-    }
     return request<{ liked: boolean; like_count: number }>("/api/likes/toggle", {
       method: "POST",
       body: JSON.stringify({ target_type: targetType, target_id: targetId }),
@@ -316,9 +298,6 @@ export const api = {
     targetType: "post" | "note",
     targetId: string
   ): Promise<{ reported: boolean; auto_hidden: boolean }> {
-    if (USE_MOCK) {
-      return mockDB.reportItem(targetType, targetId);
-    }
     return request<{ reported: boolean; auto_hidden: boolean }>("/api/reports", {
       method: "POST",
       body: JSON.stringify({ target_type: targetType, target_id: targetId }),
@@ -327,14 +306,6 @@ export const api = {
 
   // 15. POST /api/moderation
   async moderateContent(payload: ModerationActionPayload): Promise<ModerationResponse> {
-    if (USE_MOCK) {
-      return mockDB.moderateItem(
-        payload.room_id,
-        payload.target_type,
-        payload.target_id,
-        payload.action
-      );
-    }
     return request<ModerationResponse>("/api/moderation", {
       method: "POST",
       body: JSON.stringify(payload),
