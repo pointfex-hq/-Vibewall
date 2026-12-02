@@ -1,13 +1,25 @@
 import Link from "next/link";
+import ThemeWrapper from "@/components/ThemeWrapper";
+import { Icon } from "@/components/icons";
 
 export default function NotFound() {
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen text-center p-4">
-      <h1 className="text-4xl font-bold">404 - Not Found</h1>
-      <p className="mt-2 text-gray-500">The page you are looking for does not exist.</p>
-      <Link href="/" className="mt-4 px-4 py-2 bg-indigo-600 text-white rounded">
-        Return Home
-      </Link>
-    </div>
+    <ThemeWrapper themeKey="midnight-neon">
+      <div className="figma-paper flex min-h-screen items-center justify-center p-4 text-on-surface">
+        <main className="figma-card flex max-w-md flex-col items-center gap-4 p-7 text-center">
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary-container text-primary">
+            <Icon name="search" size={28} />
+          </span>
+          <h1 className="font-heading text-2xl font-extrabold">404 - Not Found</h1>
+          <p className="text-xs leading-relaxed text-on-surface-variant">
+            This room link or page does not exist or may have expired.
+          </p>
+          <Link href="/" className="figma-primary-btn px-5 py-2.5 text-xs">
+            <Icon name="arrow_back" size={16} />
+            <span>Back to Home</span>
+          </Link>
+        </main>
+      </div>
+    </ThemeWrapper>
   );
 }

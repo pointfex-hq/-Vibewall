@@ -3,17 +3,22 @@
 import React, { useEffect, useState } from "react";
 import { ThemeKey } from "@/types/vibewall";
 import { getThemeStyles, THEMES } from "@/lib/themes";
+import ArchitecturalWallBackdrop from "@/components/ArchitecturalWallBackdrop";
 
 interface ThemeWrapperProps {
   themeKey?: ThemeKey;
   children: React.ReactNode;
   className?: string;
+  showArchitecture?: boolean;
+  breezePaused?: boolean;
 }
 
 export default function ThemeWrapper({
   themeKey = "midnight-neon",
   children,
   className = "",
+  showArchitecture = true,
+  breezePaused = false,
 }: ThemeWrapperProps) {
   const [currentTheme, setCurrentTheme] = useState<ThemeKey>(themeKey);
 
@@ -28,11 +33,14 @@ export default function ThemeWrapper({
     <div
       style={styles}
       data-theme={currentTheme}
-      className={`min-h-screen transition-colors duration-300 ${
+      className={`relative min-h-screen transition-colors duration-500 ${
         themeConfig.isDark ? "dark" : "light"
       } ${className}`}
     >
-      {children}
+      {showArchitecture && (
+        <ArchitecturalWallBackdrop themeKey={currentTheme} breezePaused={breezePaused} />
+      )}
+      <div className="relative z-10">{children}</div>
     </div>
   );
 }

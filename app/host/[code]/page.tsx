@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import Image from "next/image";
 import Link from "next/link";
@@ -17,7 +17,10 @@ import {
 import { api } from "@/lib/api";
 import { subscribeToRoom } from "@/lib/supabase";
 import { THEMES, THEME_KEYS } from "@/lib/themes";
+import { formatRoomExpiry } from "@/lib/room-time";
+import { applyRealtimePollUpdate } from "@/lib/poll-sync";
 import ThemeWrapper from "@/components/ThemeWrapper";
+import RoomQrModal from "@/components/RoomQrModal";
 import { Icon } from "@/components/icons";
 import { BrandMark, StatCard } from "@/components/figma";
 import ErrorState from "@/components/ErrorState";
@@ -108,8 +111,9 @@ export default function HostDashboardPage() {
   const [modFilter, setModFilter] = useState<"active" | "hidden">("active");
   const [screenUrl, setScreenUrl] = useState<string>("");
   const [qrCodeUrl, setQrCodeUrl] = useState<string>("");
+  const [isInviteQrOpen, setIsInviteQrOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ text: string; kind: "success" | "error" } | null>(null);
   const [loadError, setLoadError] = useState<{
     status?: number;
     code?: string;
@@ -173,10 +177,13 @@ export default function HostDashboardPage() {
     if (roomCode) loadData();
   }, [roomCode]);
 
+  const retiredPollsRef = useRef<Set<string>>(new Set());
+
   // Realtime synchronization with the room (Section 6.3 — Realtime).
   // Subscribes only after the room has loaded, cleans up on unmount/room change.
   useEffect(() => {
     if (!room?.id) return;
+    const retired = retiredPollsRef.current;
 
     const unsubscribe = subscribeToRoom(room.id, {
       onRoomClosed: () => setRoom(prev => prev && { ...prev, status: "closed" }),
@@ -192,10 +199,10 @@ export default function HostDashboardPage() {
         );
       },
       onPollUpdated: ({ poll }) => {
-        setFeed((prev) => {
-          if (prev.active_poll && prev.active_poll.id !== poll.id) return prev;
-          return { ...prev, active_poll: poll };
-        });
+        setFeed((prev) => ({
+          ...prev,
+          active_poll: applyRealtimePollUpdate(prev.active_poll, poll, retired, false),
+        }));
       },
       onThemeUpdated: ({ theme }) => {
         setRoom((prev) => (prev ? { ...prev, theme } : prev));
@@ -207,9 +214,9 @@ export default function HostDashboardPage() {
     };
   }, [room?.id]);
 
-  const showToast = (msg: string) => {
-    setActionNotice(msg);
-    setTimeout(() => setActionNotice(null), 3000);
+  const showToast = (msg: string, kind: "success" | "error" = "success") => {
+    setActionNotice({ text: msg, kind });
+    setTimeout(() => setActionNotice(null), 3500);
   };
 
   // Moderation Actions
@@ -233,7 +240,7 @@ export default function HostDashboardPage() {
       showToast(`Action "${action}" completed successfully`);
       loadData();
     } catch (err: any) {
-      alert(err.message || "Moderation action failed");
+      showToast(err.message || "Moderation action failed", "error");
     }
   };
 
@@ -245,7 +252,7 @@ export default function HostDashboardPage() {
       setRoom(res.room);
       showToast(`Room theme switched to ${THEMES[themeKey].name}`);
     } catch (err: any) {
-      alert(err.message || "Failed to update theme");
+      showToast(err.message || "Failed to update theme", "error");
     }
   };
 
@@ -261,7 +268,7 @@ export default function HostDashboardPage() {
       }
       showToast("Screen display token rotated successfully");
     } catch (err: any) {
-      alert(err.message || "Failed to rotate token");
+      showToast(err.message || "Failed to rotate token", "error");
     }
   };
 
@@ -274,7 +281,7 @@ export default function HostDashboardPage() {
       setRoom(res.room);
       showToast("Room closed successfully");
     } catch (err: any) {
-      alert(err.message || "Failed to close room");
+      showToast(err.message || "Failed to close room", "error");
     }
   };
 
@@ -286,7 +293,7 @@ export default function HostDashboardPage() {
       (o) => o.trim().length > 0
     );
     if (opts.length < 2) {
-      alert("Please provide at least 2 poll options");
+      showToast("Please provide at least 2 poll options", "error");
       return;
     }
 
@@ -296,7 +303,12 @@ export default function HostDashboardPage() {
         question: pollQuestion.trim(),
         options: opts,
       });
-      setFeed((prev) => ({ ...prev, active_poll: res.poll }));
+      setFeed((prev) => {
+        if (prev.active_poll && prev.active_poll.id !== res.poll.id) {
+          retiredPollsRef.current.add(prev.active_poll.id);
+        }
+        return { ...prev, active_poll: res.poll };
+      });
       setPollQuestion("");
       setPollOption1("");
       setPollOption2("");
@@ -305,9 +317,23 @@ export default function HostDashboardPage() {
       showToast("New live poll launched!");
       firePollConfetti();
     } catch (err: any) {
-      alert(err.message || "Failed to create poll");
+      showToast(err.message || "Failed to create poll", "error");
     } finally {
       setIsCreatingPoll(false);
+    }
+  };
+
+  const handleClosePoll = async () => {
+    if (!feed.active_poll) return;
+    if (!confirm("Close the currently active poll? Guests will no longer be able to vote.")) return;
+    try {
+      const closingId = feed.active_poll.id;
+      await api.closePoll(closingId);
+      retiredPollsRef.current.add(closingId);
+      setFeed((prev) => ({ ...prev, active_poll: null }));
+      showToast("Active poll closed successfully");
+    } catch (err: any) {
+      showToast(err.message || "Failed to close poll", "error");
     }
   };
 
@@ -358,17 +384,18 @@ export default function HostDashboardPage() {
           <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 overflow-hidden px-4">
             <div className="flex min-w-0 items-center gap-3">
               <Link
-                href={`/r/${roomCode}/wall`}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface hover:text-primary transition-colors"
-                title="View Live Wall"
+                href="/"
+                className="inline-flex items-center gap-1 rounded-full border border-outline/60 px-2.5 py-1.5 text-xs font-bold text-on-surface-variant hover:border-primary/50 hover:text-primary transition-colors"
+                title="Back to Home"
               >
-                <Icon name="arrow_back" size={20} />
+                <Icon name="arrow_back" size={15} />
+                <span className="hidden sm:inline">Home</span>
               </Link>
               <div className="flex shrink-0 items-center gap-2">
                 <BrandMark size={34} />
                 <div className="flex flex-col">
                   <span className="font-heading font-extrabold text-xs uppercase tracking-tight text-primary">
-                    Host Admin Dashboard
+                    Room Host Panel
                   </span>
                   <span className="max-w-[110px] truncate font-heading text-sm font-bold text-on-surface sm:max-w-[200px]">
                     {room?.title || "VibeWall Event"} (#{roomCode})
@@ -378,21 +405,29 @@ export default function HostDashboardPage() {
             </div>
 
             <div className="flex items-center gap-2">
+              <Link
+                href={`/r/${roomCode}/wall`}
+                className="figma-primary-btn px-3.5 py-2 text-xs"
+              >
+                <Icon name="sensors" size={15} />
+                <span>Open Living Wall</span>
+              </Link>
               {screenUrl ? <Link
                 href={screenUrl}
                 target="_blank"
-                className="figma-primary-btn hidden px-3.5 py-2 text-xs sm:flex"
+                className="figma-card hidden items-center gap-1.5 px-3 py-2 text-xs font-bold hover:border-primary/50 md:flex"
               >
-                <Icon name="tv" size={16} />
-                <span>Open Venue Display</span>
+                <Icon name="tv" size={15} className="text-primary" />
+                <span>Projector View</span>
               </Link> : <button onClick={handleRotateToken} className="rounded-full border px-3 py-1.5 text-xs">Generate projector link</button>}
 
               <button
-                onClick={() => copyToClipboard(window.location.origin + `/r/${roomCode}`, "Guest Invite URL")}
-                className="figma-card flex items-center gap-1 px-3 py-2 text-xs font-bold hover:border-primary/50"
+                type="button"
+                onClick={() => setIsInviteQrOpen(true)}
+                className="figma-card flex items-center gap-1.5 px-3 py-2 text-xs font-bold hover:border-primary/50"
               >
-                <Icon name="share" size={15} />
-                <span className="hidden sm:inline">Invite Guests</span>
+                <Icon name="qr_code" size={15} className="text-primary" />
+                <span className="hidden sm:inline">Invite QR</span>
               </button>
             </div>
           </div>
@@ -400,16 +435,28 @@ export default function HostDashboardPage() {
 
         {/* Action Toast Alert */}
         {actionNotice && (
-          <div className="fixed top-18 right-4 z-50 p-3 rounded-xl bg-primary text-on-primary font-heading font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
-            <Icon name="check_circle" size={18} />
-            <span>{actionNotice}</span>
+          <div
+            role={actionNotice.kind === "error" ? "alert" : "status"}
+            className={`fixed top-20 right-4 z-50 p-3 rounded-xl font-heading font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 ${
+              actionNotice.kind === "error"
+                ? "bg-danger text-white"
+                : "bg-primary text-on-primary"
+            }`}
+          >
+            <Icon name={actionNotice.kind === "error" ? "error" : "check_circle"} size={18} />
+            <span>{actionNotice.text}</span>
           </div>
         )}
 
         <main className="max-w-7xl mx-auto w-full px-4 py-6 flex flex-col gap-6">
           {/* Metrics Telemetry Strip */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            <StatCard label="Room Status" value={room?.status || "Open"} hint="Live" icon="sensors" />
+            <StatCard
+              label="Room Status"
+              value={room?.status || "Open"}
+              hint={formatRoomExpiry(room?.expires_at, room?.status)}
+              icon="sensors"
+            />
 
             <StatCard label="Live Feed Items" value={feed.posts.length + feed.notes.length} hint={`${feed.posts.length} photos`} icon="photo_library" />
 
@@ -546,7 +593,7 @@ export default function HostDashboardPage() {
                   .map((note) => (
                     <div
                       key={note.id}
-                      className="figma-card flex flex-col justify-between gap-3 rounded-2xl border-[#E8C87A] bg-[#FDF2D8] p-4"
+                      className="figma-card flex flex-col justify-between gap-3 rounded-2xl p-4"
                     >
                       <div className="flex flex-col gap-1.5">
                         <div className="flex items-center justify-between">
@@ -599,7 +646,7 @@ export default function HostDashboardPage() {
 
                         <button
                           onClick={() => handleModerate("note", note.id, "delete")}
-                          className="py-1.5 px-1 rounded-lg bg-danger/15 text-danger font-semibold text-[11px]"
+                          className="py-1.5 px-1 rounded-lg bg-[#A61C3C] text-white hover:brightness-110 font-semibold text-[11px]"
                         >
                           Delete
                         </button>
@@ -607,6 +654,57 @@ export default function HostDashboardPage() {
                     </div>
                   ))}
               </div>
+
+              {(() => {
+                const visiblePosts = feed.posts.filter((p) =>
+                  modFilter === "active" ? p.visibility === "approved" : p.visibility === "hidden"
+                );
+                const visibleNotes = [...feed.pinned_notes, ...feed.notes].filter((n) =>
+                  modFilter === "active" ? n.moderation_status === "approved" : n.moderation_status === "hidden"
+                );
+                if (visiblePosts.length > 0 || visibleNotes.length > 0) return null;
+                return (
+                  <div className="figma-card flex flex-col items-center gap-3 p-8 text-center">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-container text-primary">
+                      <Icon name={modFilter === "active" ? "photo_library" : "shield"} size={24} />
+                    </span>
+                    <h3 className="font-heading text-base font-extrabold text-on-surface">
+                      {modFilter === "active"
+                        ? "Room Is Live — Ready for First Posts"
+                        : "No Flagged or Hidden Items"}
+                    </h3>
+                    <p className="max-w-md text-xs text-on-surface-variant">
+                      {modFilter === "active"
+                        ? `Share QR #${roomCode} with guests or enter the Living Wall directly to upload photos, pin notes, and see them float across your architectural wall.`
+                        : "Anything auto-hidden by guest reports or manually hidden by you will appear here."}
+                    </p>
+                    {modFilter === "active" && (
+                      <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
+                        <Link href={`/r/${roomCode}/wall`} className="figma-primary-btn px-4 py-2 text-xs">
+                          <Icon name="sensors" size={15} />
+                          <span>Enter Living Wall &amp; Post</span>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setIsInviteQrOpen(true)}
+                          className="figma-card inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold hover:border-primary/60"
+                        >
+                          <Icon name="qr_code" size={15} className="text-primary" />
+                          <span>Show Invite QR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("engagement")}
+                          className="figma-card inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold hover:border-primary/60"
+                        >
+                          <Icon name="poll" size={15} className="text-primary" />
+                          <span>Create a Poll</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -622,7 +720,7 @@ export default function HostDashboardPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {THEME_KEYS.map((key) => {
                   const t = THEMES[key];
                   const isActive = room?.theme === key;
@@ -634,14 +732,23 @@ export default function HostDashboardPage() {
                           ? "border-primary ring-2 ring-primary/50"
                           : "border-outline/40 hover:border-outline"
                       }`}
-                      style={{ backgroundColor: t.bg, color: t.text }}
+                      style={{
+                        backgroundColor: t.bg,
+                        color: t.text,
+                        backgroundImage: `radial-gradient(circle at 85% 20%, ${t.ambientPrimary} 0, transparent 70%)`,
+                      }}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-heading font-extrabold text-sm" style={{ color: t.text }}>
-                          {t.name}
-                        </span>
+                        <div>
+                          <span className="font-heading font-extrabold text-sm block" style={{ color: t.text }}>
+                            {t.name}
+                          </span>
+                          <span className="text-[11px] font-semibold" style={{ color: t.muted }}>
+                            {t.archLabel}
+                          </span>
+                        </div>
                         <span
-                          className="w-4 h-4 rounded-full border border-white/20"
+                          className="w-5 h-5 rounded-full border border-white/25 shadow-sm"
                           style={{ backgroundColor: t.accent }}
                         />
                       </div>
@@ -743,6 +850,59 @@ export default function HostDashboardPage() {
                 </form>
               </div>
 
+              {/* Active Poll Control */}
+              <div className="p-5 rounded-2xl bg-surface-container border border-outline/50 flex flex-col justify-between gap-4">
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-heading font-bold text-base text-on-surface">
+                      Active Poll Status
+                    </h3>
+                    <span
+                      className={`figma-pill ${
+                        feed.active_poll?.is_open
+                          ? "bg-emerald-600 text-white"
+                          : "bg-surface-container-high text-on-surface-variant"
+                      }`}
+                    >
+                      {feed.active_poll?.is_open ? "LIVE" : "NONE"}
+                    </span>
+                  </div>
+
+                  {feed.active_poll && feed.active_poll.is_open ? (
+                    <div className="flex flex-col gap-3">
+                      <p className="font-heading text-sm font-bold text-on-surface">
+                        {feed.active_poll.question}
+                      </p>
+                      <div className="flex flex-col gap-1.5">
+                        {feed.active_poll.options.map((opt) => (
+                          <div
+                            key={opt.id}
+                            className="flex items-center justify-between rounded-xl border border-outline/40 bg-surface-container-lowest px-3 py-2 text-xs"
+                          >
+                            <span className="font-semibold text-on-surface">{opt.option_text}</span>
+                            <span className="font-bold text-primary">{opt.vote_count} votes</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-on-surface-variant">
+                      No poll is currently active in this room. Use the form on the left to broadcast one.
+                    </p>
+                  )}
+                </div>
+
+                {feed.active_poll && feed.active_poll.is_open && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClosePoll()}
+                    className="w-full py-2.5 rounded-xl bg-[#A61C3C] text-white font-heading font-bold text-xs hover:brightness-110"
+                  >
+                    Close Active Poll ({feed.active_poll.total_votes} votes)
+                  </button>
+                )}
+              </div>
+
             </div>
           )}
 
@@ -810,7 +970,7 @@ export default function HostDashboardPage() {
                       Close Room
                     </span>
                     <p className="font-body text-[11px] text-on-surface-variant">
-                      Disables all new photo uploads and notes. The live wall remains read-only.
+                      Locks the event wall and blocks all new photo uploads, notes, and poll votes.
                     </p>
                     <button
                       onClick={handleCloseRoom}
@@ -825,6 +985,13 @@ export default function HostDashboardPage() {
             </div>
           )}
         </main>
+
+        <RoomQrModal
+          isOpen={isInviteQrOpen}
+          onClose={() => setIsInviteQrOpen(false)}
+          roomCode={roomCode}
+          roomTitle={room?.title}
+        />
       </div>
     </ThemeWrapper>
   );

@@ -23,6 +23,11 @@ import PhotoQuotaMeter from "@/components/PhotoQuotaMeter";
 import PollCard from "@/components/PollCard";
 import ComposerModal, { ComposerMode } from "@/components/ComposerModal";
 import VibeCardModal from "@/components/VibeCardModal";
+import LivingBreezeBoard from "@/components/LivingBreezeBoard";
+import RoomQrModal from "@/components/RoomQrModal";
+import { THEMES } from "@/lib/themes";
+import { formatRoomExpiry, isRoomExpired } from "@/lib/room-time";
+import { applyRealtimePollUpdate } from "@/lib/poll-sync";
 import { Icon } from "@/components/icons";
 import { BrandMark, FigmaBottomNav } from "@/components/figma";
 import { fireUploadConfetti } from "@/lib/confetti";
@@ -47,6 +52,9 @@ export default function LiveSocialWallPage() {
     isNetwork?: boolean;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<"all" | "photos" | "notes">("all");
+  const [wallLayout, setWallLayout] = useState<"living" | "stream">("living");
+  const [breezePaused, setBreezePaused] = useState(false);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [copiedToast, setCopiedToast] = useState(false);
 
   // Optimistic like state owned by the wall; cards derive display from props
@@ -145,9 +153,12 @@ export default function LiveSocialWallPage() {
     if (roomCode) loadWall();
   }, [roomCode, loadWall]);
 
+  const retiredPollsRef = useRef<Set<string>>(new Set());
+
   // Realtime subscription
   useEffect(() => {
     if (!room?.id) return;
+    const retired = retiredPollsRef.current;
 
     const unsubscribe = subscribeToRoom(room.id, {
       onRoomClosed: () => setRoom(prev => prev && { ...prev, status: "closed" }),
@@ -218,13 +229,10 @@ export default function LiveSocialWallPage() {
         });
       },
       onPollUpdated: ({ poll }) => {
-        setFeed((prev) => {
-          // Do not let a stale poll_updated overwrite a newly launched poll
-          // (issue #26). Only apply when there is no active poll or the ids
-          // match.
-          if (prev.active_poll && prev.active_poll.id !== poll.id) return prev;
-          return { ...prev, active_poll: poll };
-        });
+        setFeed((prev) => ({
+          ...prev,
+          active_poll: applyRealtimePollUpdate(prev.active_poll, poll, retired, true),
+        }));
       },
       onThemeUpdated: ({ theme }) => {
         setRoom((prev) => (prev ? { ...prev, theme } : prev));
@@ -454,7 +462,36 @@ export default function LiveSocialWallPage() {
     });
   };
 
-  if (room?.status === "closed") return <main role="status" className="p-8">This room is closed.</main>;
+  if (room?.status === "closed" || isRoomExpired(room)) {
+    const expired = isRoomExpired(room);
+    return (
+      <ThemeWrapper themeKey={room?.theme || "midnight-neon"}>
+        <div className="figma-paper flex min-h-screen items-center justify-center p-6 text-on-surface">
+          <main role="status" className="figma-card flex max-w-md flex-col items-center gap-3 p-7 text-center">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-danger/15 text-danger">
+              <Icon name="schedule" size={26} />
+            </span>
+            <h1 className="font-heading text-lg font-extrabold text-on-surface">
+              {expired ? "This Event Room Has Expired" : "This Room Is Closed"}
+            </h1>
+            <p className="text-xs text-on-surface-variant">
+              {expired
+                ? `Room #${roomCode} reached its scheduled duration and is no longer accepting posts or votes.`
+                : `The host closed room #${roomCode}.`}
+            </p>
+            <div className="mt-2 flex flex-wrap justify-center gap-2">
+              <Link href="/" className="figma-primary-btn px-4 py-2 text-xs">
+                Back to Home
+              </Link>
+              <Link href={`/host/${roomCode}`} className="figma-card px-4 py-2 text-xs font-bold">
+                Host Panel
+              </Link>
+            </div>
+          </main>
+        </div>
+      </ThemeWrapper>
+    );
+  }
 
   if (loadError) {
     return (
@@ -491,11 +528,11 @@ export default function LiveSocialWallPage() {
   }
 
   return (
-    <ThemeWrapper themeKey={room?.theme || "midnight-neon"}>
+    <ThemeWrapper themeKey={room?.theme || "midnight-neon"} breezePaused={breezePaused}>
       <div className="figma-paper flex min-h-screen flex-col pb-40 text-on-surface md:pb-28">
         {/* Sticky Header */}
         <header className="sticky top-0 z-40 w-full border-b border-outline/50 bg-surface/90 pt-safe backdrop-blur-xl">
-          <div className="mx-auto flex h-16 max-w-2xl items-center justify-between gap-2 px-4">
+          <div className={`mx-auto flex h-16 items-center justify-between gap-2 px-4 transition-all ${wallLayout === "living" ? "max-w-5xl" : "max-w-2xl"}`}>
             <Link
               href="/"
               className="flex min-w-0 items-center gap-2 text-on-surface transition-colors hover:text-primary"
@@ -513,6 +550,17 @@ export default function LiveSocialWallPage() {
 
             <div className="flex shrink-0 items-center gap-1.5">
               <button
+                type="button"
+                onClick={() => setIsQrModalOpen(true)}
+                className="figma-pill border border-outline/60 px-2.5 py-1.5 text-xs transition-all hover:border-primary/60 hover:text-primary active:scale-95"
+                title="Show Room QR Code"
+                aria-label="Show Room QR Code"
+              >
+                <Icon name="qr_code" size={15} className="text-primary" />
+                <span className="hidden sm:inline">QR</span>
+              </button>
+
+              <button
                 onClick={handleCopyCode}
                 className="figma-pill border border-outline/60 px-3 py-1.5 text-xs transition-all hover:text-primary active:scale-95"
                 title="Copy Room Invitation Code"
@@ -523,17 +571,18 @@ export default function LiveSocialWallPage() {
 
               <Link
                 href={`/host/${roomCode}`}
-                className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
-                title="Host Admin Dashboard"
+                className="figma-pill border border-outline/60 px-2.5 py-1.5 text-xs transition-all hover:border-primary/60 hover:text-primary active:scale-95"
+                title="Room Host Panel"
               >
-                <Icon name="tune" size={20} />
+                <Icon name="tune" size={15} className="text-primary" />
+                <span className="hidden sm:inline">Host Panel</span>
               </Link>
             </div>
           </div>
         </header>
 
         {/* Main Feed Container */}
-        <main className="max-w-2xl mx-auto w-full px-4 pt-4 flex flex-col gap-5">
+        <main className={`mx-auto flex w-full flex-col gap-5 px-4 pt-4 transition-all ${wallLayout === "living" ? "max-w-5xl" : "max-w-2xl"}`}>
           {isLoading && (
             <div className="py-16 text-center text-on-surface-variant flex flex-col items-center gap-3">
               <Icon name="progress_activity" size={32} className="animate-spin text-primary" />
@@ -577,7 +626,7 @@ export default function LiveSocialWallPage() {
             <div className="p-4 pt-2 flex flex-col gap-1">
               <div className="flex items-center justify-between">
                 <span className="font-body text-xs text-primary font-bold uppercase tracking-wider">
-                  Auditorium Feed
+                  Live Event Wall
                 </span>
                 {copiedToast && (
                   <span className="text-xs text-tertiary font-bold animate-pulse">
@@ -588,9 +637,21 @@ export default function LiveSocialWallPage() {
               <h1 className="font-heading font-extrabold text-xl sm:text-2xl text-on-surface leading-tight">
                 {room?.title || "Live Festival Wall"}
               </h1>
-              <div className="flex items-center gap-1.5 text-on-surface-variant text-xs mt-0.5">
-                <Icon name="location_on" size={16} className="text-primary" />
-                <span>Central Auditorium • Synchronized Realtime</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-on-surface-variant text-xs mt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Icon name="location_on" size={16} className="text-primary" />
+                  <span>
+                    {THEMES[room?.theme || "midnight-neon"]?.archLabel || "Architectural Living Wall"} • {formatRoomExpiry(room?.expires_at, room?.status)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsQrModalOpen(true)}
+                  className="inline-flex items-center gap-1 font-bold text-primary hover:underline"
+                >
+                  <Icon name="qr_code" size={14} />
+                  <span>Invite via QR</span>
+                </button>
               </div>
             </div>
           </section>
@@ -599,49 +660,71 @@ export default function LiveSocialWallPage() {
           <PhotoQuotaMeter current={feed.posts.length} loading={isLoading} />
 
           {/* 2. Interactive Poll (if active) — keyed by poll id so a new poll resets selection state */}
-          {feed.active_poll && (
+          {feed.active_poll && feed.active_poll.is_open && (
             <div id="poll" className="scroll-mt-24">
               <PollCard key={feed.active_poll.id} poll={feed.active_poll} onVote={handlePollVote} />
             </div>
           )}
 
-          {/* Feed Filter Tabs */}
-          <div className="flex items-center gap-2 border-b border-outline/30 pb-2">
-            <button
-              onClick={() => setActiveTab("all")}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === "all"
-                  ? "bg-primary text-on-primary shadow-sm"
-                  : "text-on-surface-variant hover:text-on-surface"
-              }`}
-            >
-              All Content ({feed.posts.length + feed.pinned_notes.length + feed.notes.length})
-            </button>
-            <button
-              onClick={() => setActiveTab("photos")}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === "photos"
-                  ? "bg-primary text-on-primary shadow-sm"
-                  : "text-on-surface-variant hover:text-on-surface"
-              }`}
-            >
-              Photos ({feed.posts.length})
-            </button>
-            <button
-              onClick={() => setActiveTab("notes")}
-              className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === "notes"
-                  ? "bg-primary text-on-primary shadow-sm"
-                  : "text-on-surface-variant hover:text-on-surface"
-              }`}
-            >
-              Vibe Notes ({feed.pinned_notes.length + feed.notes.length})
-            </button>
+          {/* Feed Filter Tabs & Living Wall Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline/30 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setActiveTab("all")}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                  activeTab === "all"
+                    ? "bg-primary text-on-primary shadow-sm"
+                    : "text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                All Content ({feed.posts.length + feed.pinned_notes.length + feed.notes.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("photos")}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                  activeTab === "photos"
+                    ? "bg-primary text-on-primary shadow-sm"
+                    : "text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                Photos ({feed.posts.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("notes")}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all ${
+                  activeTab === "notes"
+                    ? "bg-primary text-on-primary shadow-sm"
+                    : "text-on-surface-variant hover:text-on-surface"
+                }`}
+              >
+                Vibe Notes ({feed.pinned_notes.length + feed.notes.length})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWallLayout((prev) => (prev === "living" ? "stream" : "living"))}
+                className="figma-card inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-on-surface hover:border-primary/60"
+                title="Switch between Living Wall and Stream View"
+              >
+                <Icon name={wallLayout === "living" ? "view_agenda" : "grid_view"} size={14} className="text-primary" />
+                <span>{wallLayout === "living" ? "Stream View" : "Living Wall"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreezePaused((p) => !p)}
+                className="figma-card inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-on-surface hover:border-primary/60"
+              >
+                <Icon name={breezePaused ? "play_arrow" : "pause"} size={14} className="text-primary" />
+                <span>{breezePaused ? "Play Breeze" : "Pause Breeze"}</span>
+              </button>
+            </div>
           </div>
 
           {/* 4. Pinned Notes (always highlighted at top of feed) */}
           {feed.pinned_notes.length > 0 && activeTab !== "photos" && (
-            <div className="flex flex-col gap-3">
+            <div className={`grid gap-3 ${wallLayout === "living" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"}`}>
               {feed.pinned_notes.map((note) => (
                 <NoteCard
                   key={note.id}
@@ -654,31 +737,45 @@ export default function LiveSocialWallPage() {
             </div>
           )}
 
-          {/* 5. Mixed Content Stream (Photos & Unpinned Notes) */}
-          <div className="flex flex-col gap-4">
-            {activeTab !== "notes" &&
-              feed.posts.map((post) => (
-                <PhotoCard
-                  key={post.id}
-                  post={post}
-                  optimisticLike={optimisticLikes[post.id] || null}
-                  onLikeToggle={handlePostLike}
-                  onReport={handleReportPost}
-                  onExportCard={(p) => setSelectedPostForVibeCard(p)}
-                />
-              ))}
+          {/* 5. Animated Living Breeze Board or Classic Content Stream */}
+          {wallLayout === "living" ? (
+            <LivingBreezeBoard
+              posts={activeTab !== "notes" ? feed.posts : []}
+              notes={activeTab !== "photos" ? feed.notes : []}
+              breezePaused={breezePaused}
+              optimisticLikes={optimisticLikes}
+              onLikePost={handlePostLike}
+              onReportPost={handleReportPost}
+              onExportCard={(p) => setSelectedPostForVibeCard(p)}
+              onLikeNote={handleNoteLike}
+              onReportNote={handleReportNote}
+            />
+          ) : (
+            <div className="flex flex-col gap-4">
+              {activeTab !== "notes" &&
+                feed.posts.map((post) => (
+                  <PhotoCard
+                    key={post.id}
+                    post={post}
+                    optimisticLike={optimisticLikes[post.id] || null}
+                    onLikeToggle={handlePostLike}
+                    onReport={handleReportPost}
+                    onExportCard={(p) => setSelectedPostForVibeCard(p)}
+                  />
+                ))}
 
-            {activeTab !== "photos" &&
-              feed.notes.map((note) => (
-                <NoteCard
-                  key={note.id}
-                  note={note}
-                  optimisticLike={optimisticLikes[note.id] || null}
-                  onLikeToggle={handleNoteLike}
-                  onReport={handleReportNote}
-                />
-              ))}
-          </div>
+              {activeTab !== "photos" &&
+                feed.notes.map((note) => (
+                  <NoteCard
+                    key={note.id}
+                    note={note}
+                    optimisticLike={optimisticLikes[note.id] || null}
+                    onLikeToggle={handleNoteLike}
+                    onReport={handleReportNote}
+                  />
+                ))}
+            </div>
+          )}
 
           {feed.posts.length === 0 && feed.notes.length === 0 && (
             <div className="py-16 text-center text-on-surface-variant flex flex-col items-center gap-3">
@@ -754,6 +851,14 @@ export default function LiveSocialWallPage() {
           isOpen={isAuthModalOpen}
           onClose={() => setIsAuthModalOpen(false)}
           onAuthenticated={handleAuthModalAuthenticated}
+        />
+
+        {/* Room QR Share & Invitation Modal */}
+        <RoomQrModal
+          isOpen={isQrModalOpen}
+          onClose={() => setIsQrModalOpen(false)}
+          roomCode={roomCode}
+          roomTitle={room?.title}
         />
       </div>
     </ThemeWrapper>

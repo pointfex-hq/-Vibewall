@@ -4,6 +4,7 @@
 import React from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { LazyMotion, domAnimation, m, MotionConfig } from "motion/react";
 import { Icon } from "@/components/icons";
 
 /** Custom VibeWall brand logo. */
@@ -76,27 +77,44 @@ export function MemoryPolaroid({
       </div>
       <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0">
-          <p className="truncate font-heading text-xs font-bold text-on-surface">
+          <p className="truncate font-heading text-xs font-bold text-[#2B1F1E]">
             {caption}
           </p>
-          <p className="truncate text-[10px] text-on-surface-variant">
+          <p className="truncate text-[10px] text-[#6E5957]">
             {author}
           </p>
         </div>
         <Icon
           name={glyph === "sparkle" ? "auto_awesome" : "favorite"}
           size={16}
-          className={glyph === "sparkle" ? "text-tertiary" : "text-primary"}
+          className={glyph === "sparkle" ? "text-[#C0872B]" : "text-[#A61C3C]"}
         />
       </div>
     </>
   );
 
-  // Non-interactive decorative preview.
+  // Decorative preview with subtle Framer Motion breeze sway.
+  const tilt = glyph === "sparkle" ? 1.8 : -1.8;
   return (
-    <div className="figma-polaroid block w-full max-w-[260px]">
-      {inner}
-    </div>
+    <LazyMotion features={domAnimation}>
+      <MotionConfig reducedMotion="user">
+        <m.div
+          animate={{
+            y: [0, -7, -2, 0],
+            rotate: [tilt, tilt + 1.1, tilt - 0.8, tilt],
+          }}
+          transition={{
+            duration: glyph === "sparkle" ? 8.2 : 7.1,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+          whileHover={{ scale: 1.03, rotate: 0 }}
+          className="figma-polaroid block w-full max-w-[260px]"
+        >
+          {inner}
+        </m.div>
+      </MotionConfig>
+    </LazyMotion>
   );
 }
 

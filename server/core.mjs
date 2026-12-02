@@ -1,4 +1,10 @@
-import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from "node:crypto";
 import postgres from "postgres";
 
 let pool;
@@ -30,7 +36,7 @@ export function uuid(value) {
     fail(400, "Invalid identifier");
   return value;
 }
-export const deny = () => fail(403, "Room access required", "FORBIDDEN");
+export const deny = (msg = "Room access required") => fail(403, msg, "FORBIDDEN");
 export const limited = () => fail(429, "Action limit reached", "RATE_LIMITED");
 export const code = () =>
   Array.from(
@@ -38,8 +44,11 @@ export const code = () =>
     () => "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[randomInt(36)],
   ).join("");
 export const token = () => randomBytes(32).toString("base64url");
-export const hash = (t) =>
-  createHmac("sha256", process.env.SCREEN_TOKEN_PEPPER).update(t).digest("hex");
+export const hash = (t) => {
+  const pepper = process.env.SCREEN_TOKEN_PEPPER;
+  if (!pepper) fail(500, "Missing server token configuration", "INTERNAL_ERROR");
+  return createHmac("sha256", pepper).update(t).digest("hex");
+};
 export function roomDTO({ id, code, title, theme, status, expires_at }) {
   return {
     id,
@@ -50,21 +59,220 @@ export function roomDTO({ id, code, title, theme, status, expires_at }) {
     expires_at,
   };
 }
+
+export const ADMIN_SESSION_COOKIE = "vw_admin_session";
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+function adminSessionSecret() {
+  return process.env.ADMIN_SESSION_SECRET || process.env.SCREEN_TOKEN_PEPPER || "";
+}
+
+function safeEqualText(a, b) {
+  const ha = createHash("sha256").update(String(a)).digest();
+  const hb = createHash("sha256").update(String(b)).digest();
+  return timingSafeEqual(ha, hb);
+}
+
+export function hasConfiguredAdmins() {
+  return Boolean(
+    (process.env.ADMIN_USER_IDS || "").trim() ||
+      (process.env.ADMIN_EMAILS || "").trim() ||
+      ((process.env.ADMIN_LOGIN_EMAIL || "").trim() &&
+        (process.env.ADMIN_LOGIN_PASSWORD || "").trim()),
+  );
+}
+
+export function isAdminActor(actor) {
+  if (!actor) return false;
+  if (actor.isAdminCookie === true) return true;
+  const adminIds = (process.env.ADMIN_USER_IDS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (actor.id && adminIds.includes(actor.id)) return true;
+  const adminEmails = [
+    ...(process.env.ADMIN_EMAILS || "").split(","),
+    process.env.ADMIN_LOGIN_EMAIL || "",
+  ]
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const candidateEmails = [actor.email, actor.adminEmail]
+    .filter(Boolean)
+    .map((e) => String(e).toLowerCase());
+  return candidateEmails.some((e) => adminEmails.includes(e));
+}
+
+export function verifyAdminCredentials(email, password) {
+  const expectedEmail = (process.env.ADMIN_LOGIN_EMAIL || "").trim().toLowerCase();
+  const expectedPassword = process.env.ADMIN_LOGIN_PASSWORD || "";
+  if (!expectedEmail || !expectedPassword) {
+    fail(503, "Admin login credentials are not configured on the server", "SERVICE_UNAVAILABLE");
+  }
+  if (typeof email !== "string" || typeof password !== "string") return null;
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail || !password) return null;
+  const emailOk = safeEqualText(normalizedEmail, expectedEmail);
+  const passwordOk = safeEqualText(password, expectedPassword);
+  return emailOk && passwordOk ? expectedEmail : null;
+}
+
+export function createAdminSessionToken(email) {
+  const secret = adminSessionSecret();
+  if (!secret) {
+    fail(500, "Admin session signing secret missing", "INTERNAL_ERROR");
+  }
+  const exp = Date.now() + ADMIN_SESSION_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ email, exp }), "utf8").toString("base64url");
+  const sig = createHmac("sha256", secret).update("vw-admin-v1:" + payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function parseCookies(req) {
+  const raw = req.headers.get("cookie") || "";
+  const out = {};
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function verifyAdminSessionCookie(req) {
+  const secret = adminSessionSecret();
+  const expectedEmail = (process.env.ADMIN_LOGIN_EMAIL || "").trim().toLowerCase();
+  if (!secret || !expectedEmail) return null;
+  const tokenValue = parseCookies(req)[ADMIN_SESSION_COOKIE];
+  if (!tokenValue || typeof tokenValue !== "string") return null;
+  const parts = tokenValue.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const [payload, sig] = parts;
+  const expectedSig = createHmac("sha256", secret).update("vw-admin-v1:" + payload).digest("base64url");
+  if (!safeEqualText(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (
+      !parsed?.email ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= Date.now() ||
+      !safeEqualText(String(parsed.email).toLowerCase(), expectedEmail)
+    ) {
+      return null;
+    }
+    return {
+      id: null,
+      sub: null,
+      name: "Super Admin",
+      avatar: null,
+      email: expectedEmail,
+      adminEmail: expectedEmail,
+      isAdminCookie: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const adminLoginAttempts = new Map();
+const MAX_THROTTLE_KEYS = 500;
+export function checkAdminLoginThrottle(req, email = "") {
+  const xffParts = (req.headers.get("x-forwarded-for") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const ip =
+    (req.headers.get("x-vercel-forwarded-for") || "").split(",").pop()?.trim() ||
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-real-ip") ||
+    xffParts[xffParts.length - 1] ||
+    "local";
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const keys = [`ip:${ip}`, ...(normalizedEmail ? [`email:${normalizedEmail}`] : [])];
+  const now = Date.now();
+  const windowMs = 60_000;
+  if (adminLoginAttempts.size >= MAX_THROTTLE_KEYS) {
+    for (const [k, list] of adminLoginAttempts.entries()) {
+      const alive = list.filter((t) => now - t < windowMs);
+      if (alive.length) adminLoginAttempts.set(k, alive);
+      else adminLoginAttempts.delete(k);
+    }
+    while (adminLoginAttempts.size >= MAX_THROTTLE_KEYS) {
+      const oldestKey = adminLoginAttempts.keys().next().value;
+      if (!oldestKey) break;
+      adminLoginAttempts.delete(oldestKey);
+    }
+  }
+  for (const k of keys) {
+    const recent = (adminLoginAttempts.get(k) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= 10) limited();
+  }
+  return {
+    recordFailure() {
+      for (const k of keys) {
+        const recent = (adminLoginAttempts.get(k) || []).filter((t) => now - t < windowMs);
+        recent.push(now);
+        adminLoginAttempts.set(k, recent);
+      }
+    },
+    clear() {
+      for (const k of keys) adminLoginAttempts.delete(k);
+    },
+  };
+}
+
+export function adminCookieHeader(tokenValue, maxAgeSeconds, req) {
+  const reqUrl = typeof req === "string" ? req : req?.url || "";
+  const forwardedProto =
+    typeof req === "object" && req?.headers?.get
+      ? req.headers.get("x-forwarded-proto")
+      : "";
+  const isHttps =
+    process.env.VERCEL === "1" ||
+    String(reqUrl).startsWith("https://") ||
+    forwardedProto === "https";
+  const parts = [
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(tokenValue)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttps) parts.push("Secure");
+  return parts.join("; ");
+}
+
 export const themes = [
   "midnight-neon",
   "minimal-paper",
   "campus-sunset",
   "emerald-fest",
+  "shanta-after-dark",
+  "rustic-carnival",
 ];
 export async function identity(req) {
+  const cookieAdmin = verifyAdminSessionCookie(req);
   const authorization = req.headers.get("authorization");
-  if (!authorization) return null;
+  if (!authorization) {
+    return cookieAdmin;
+  }
+  const supaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supaKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!supaUrl || !supaKey) {
+    fail(500, "Supabase authentication is not configured", "INTERNAL_ERROR");
+  }
   const res = await fetch(
-    process.env.NEXT_PUBLIC_SUPABASE_URL + "/auth/v1/user",
+    supaUrl + "/auth/v1/user",
     {
       headers: {
         authorization,
-        apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+        apikey: supaKey,
       },
       cache: "no-store",
     },
@@ -88,12 +296,17 @@ export async function identity(req) {
       "Participant",
     avatar: profile?.avatar_url || null,
     email: user.email || null,
+    isAdminCookie: Boolean(cookieAdmin),
+    adminEmail: cookieAdmin?.email || null,
   };
 }
 export async function emit(sql, room, event, payload) {
   await sql`select realtime.send(${sql.json(payload)},${event},${"room:" + room},false)`;
 }
 export function sign(params) {
+  if (!process.env.CLOUDINARY_API_SECRET) {
+    fail(500, "Missing media signing configuration", "INTERNAL_ERROR");
+  }
   const canonical = Object.keys(params)
     .sort()
     .map((k) => k + "=" + params[k])
@@ -101,6 +314,34 @@ export function sign(params) {
   return createHash("sha256")
     .update(canonical + process.env.CLOUDINARY_API_SECRET)
     .digest("hex");
+}
+export async function destroyCloudinaryAsset(publicId, { strict = false } = {}) {
+  if (!publicId) return;
+  const cloud = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  if (!cloud || !apiKey || !process.env.CLOUDINARY_API_SECRET) {
+    if (strict) throw Error("Media credentials missing");
+    return;
+  }
+  const params = {
+    public_id: publicId,
+    timestamp: Math.floor(Date.now() / 1000),
+    invalidate: "true",
+  };
+  const res = await fetch(
+    "https://api.cloudinary.com/v1_1/" + cloud + "/image/destroy",
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        ...params,
+        signature: sign(params),
+        api_key: apiKey,
+      }),
+    },
+  );
+  if (!res.ok || !["ok", "not found"].includes((await res.json()).result)) {
+    if (strict) throw Error("Media deletion failed");
+  }
 }
 export async function claimAsset(sql, user, id) {
   const [claim] = await sql`update uploads set used=true where public_id=${id} and user_id=${user} and not used returning public_id`;

@@ -5,11 +5,15 @@ import {
   PollDTO,
   FeedResponse,
   ThemeKey,
+  AdminUserDTO,
+  AdminRoomDTO,
+  AdminFlaggedItemDTO,
+  AdminOverviewResponse,
 } from "@/types/vibewall";
 import { broadcastLocalEvent } from "./supabase";
 
-function mockError(status: number, message: string): never {
-  throw Object.assign(new Error(message), { status, code: "VALIDATION_ERROR" });
+function mockError(status: number, message: string, code = "VALIDATION_ERROR"): never {
+  throw Object.assign(new Error(message), { status, code });
 }
 
 function voterId(): string {
@@ -24,7 +28,8 @@ function voterId(): string {
 
 export interface MockStore {
   votes: Map<string, string>;
-  rooms: Map<string, RoomDTO & { screen_token: string; owner_id: string }>;
+  users: Map<string, AdminUserDTO>;
+  rooms: Map<string, RoomDTO & { screen_token: string; owner_id: string; owner_name: string }>;
   posts: Map<string, PostDTO & { room_code: string; report_count: number }>;
   notes: Map<string, NoteDTO & { room_code: string; report_count: number }>;
   polls: Map<string, PollDTO & { room_code: string }>;
@@ -52,21 +57,46 @@ function resolveMockAuthor(): { author_name: string; author_avatar?: string } {
 }
 
 function initSeedStore(): MockStore {
-  const rooms = new Map<string, RoomDTO & { screen_token: string; owner_id: string }>();
+  const users = new Map<string, AdminUserDTO>();
+  const rooms = new Map<string, RoomDTO & { screen_token: string; owner_id: string; owner_name: string }>();
   const posts = new Map<string, PostDTO & { room_code: string; report_count: number }>();
   const notes = new Map<string, NoteDTO & { room_code: string; report_count: number }>();
   const polls = new Map<string, PollDTO & { room_code: string }>();
 
+  const seedUsers: AdminUserDTO[] = [
+    {
+      id: "host-jitu-lead",
+      display_name: "Jihadul Islam Jitu",
+      email: "jitu.frontend@vibewall.app",
+      avatar_url: "/assets/stylized_modern_digital_vector_portrait_illustration_of_a_charismatic_south.png",
+      oauth_provider: "google",
+      rooms_count: 1,
+      created_at: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: "guest-tanvir",
+      display_name: "Tanvir Hasan",
+      email: "tanvir.hasan@vibewall.app",
+      avatar_url: "/assets/stylized_modern_digital_vector_portrait_illustration_of_a_cheerful_young_south.png",
+      oauth_provider: "google",
+      rooms_count: 0,
+      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    },
+  ];
+  seedUsers.forEach((u) => users.set(u.id, u));
+
   // Default seed room: VIBE26
-  const roomVibe26: RoomDTO & { screen_token: string; owner_id: string } = {
+  const roomVibe26: RoomDTO & { screen_token: string; owner_id: string; owner_name: string } = {
     id: "room-vibe26-uuid",
     code: "VIBE26",
     title: "Dynamic University Fest 2026",
     theme: "midnight-neon",
     status: "open",
+    created_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-    screen_token: "screen_token_vibe26_live",
     owner_id: "host-jitu-lead",
+    owner_name: "Jihadul Islam Jitu",
+    screen_token: "screen_token_vibe26_live",
   };
   rooms.set("VIBE26", roomVibe26);
 
@@ -184,7 +214,7 @@ function initSeedStore(): MockStore {
   };
   polls.set(seedPoll.id, seedPoll);
 
-  return { rooms, posts, notes, polls, votes: new Map() };
+  return { rooms, posts, notes, polls, users, votes: new Map() };
 }
 
 export function getMockStore(): MockStore {
@@ -194,8 +224,32 @@ export function getMockStore(): MockStore {
   return globalScope[globalKey]!;
 }
 
+function assertOpenRoom(code: string) {
+  const room = mockDB.getRoom(code);
+  if (!room) mockError(404, "Room not found");
+  if (room.status !== "open") {
+    mockError(409, room.status === "expired" ? "Room has expired" : "Room is closed", "ROOM_CLOSED");
+  }
+  return room;
+}
+
 // Helper query & mutation operations
 export const mockDB = {
+  registerUser(user?: { id?: string; email?: string; display_name?: string; avatar_url?: string }) {
+    if (!user?.id) return;
+    const store = getMockStore();
+    const existing = store.users.get(user.id);
+    store.users.set(user.id, {
+      id: user.id,
+      display_name: user.display_name || existing?.display_name || "Event Creator",
+      email: user.email || existing?.email || null,
+      avatar_url: user.avatar_url || existing?.avatar_url || null,
+      oauth_provider: "google",
+      rooms_count: existing?.rooms_count || 0,
+      created_at: existing?.created_at || new Date().toISOString(),
+    });
+  },
+
   getActiveRooms(query = ""): RoomDTO[] {
     const term = query.trim().toLowerCase();
     const now = Date.now();
@@ -208,6 +262,24 @@ export const mockDB = {
     return rooms.sort((a, b) =>
       Number(b.code.toLowerCase() === term) - Number(a.code.toLowerCase() === term) ||
       a.title.localeCompare(b.title) || a.code.localeCompare(b.code));
+  },
+
+  getMyRooms(ownerId: string): RoomDTO[] {
+    if (!ownerId) return [];
+    const now = Date.now();
+    return Array.from(getMockStore().rooms.values())
+      .filter((r) => r.owner_id === ownerId)
+      .map(({ id, code, title, theme, status, expires_at, created_at, owner_name }) => ({
+        id,
+        code,
+        title,
+        theme,
+        status: Date.parse(expires_at) <= now ? ("expired" as const) : status,
+        expires_at,
+        created_at,
+        owner_name,
+      }))
+      .sort((a, b) => Date.parse(b.created_at || "0") - Date.parse(a.created_at || "0"));
   },
 
   deleteRoom(code: string) {
@@ -232,48 +304,101 @@ export const mockDB = {
     }
   },
 
-  getRoom(code: string) {
+  getRawRoom(code: string) {
     const store = getMockStore();
-    const room = store.rooms.get(code.toUpperCase());
-    if (room && Date.parse(room.expires_at) <= Date.now()) {
-      return { ...room, status: "expired" as const };
-    }
-    return room || null;
+    return store.rooms.get(code.toUpperCase()) || null;
   },
 
-  getRoomByToken(token: string) {
+  getPollRoom(pollId: string) {
+    const store = getMockStore();
+    const poll = store.polls.get(pollId);
+    if (!poll) return null;
+    return store.rooms.get(poll.room_code) || null;
+  },
+
+  getRoom(code: string): RoomDTO | null {
+    const store = getMockStore();
+    const room = store.rooms.get(code.toUpperCase());
+    if (!room) return null;
+    return {
+      id: room.id,
+      code: room.code,
+      title: room.title,
+      theme: room.theme,
+      status: Date.parse(room.expires_at) <= Date.now() ? ("expired" as const) : room.status,
+      expires_at: room.expires_at,
+      created_at: room.created_at,
+      owner_name: room.owner_name,
+    };
+  },
+
+  getRoomByToken(token: string): RoomDTO | null {
     const trimmed = typeof token === "string" ? token.trim() : "";
     if (!trimmed) return null;
     const store = getMockStore();
     for (const r of store.rooms.values()) {
-      if (r.screen_token === trimmed) return r;
+      if (r.screen_token === trimmed) {
+        return {
+          id: r.id,
+          code: r.code,
+          title: r.title,
+          theme: r.theme,
+          status: Date.parse(r.expires_at) <= Date.now() ? ("expired" as const) : r.status,
+          expires_at: r.expires_at,
+          created_at: r.created_at,
+          owner_name: r.owner_name,
+        };
+      }
     }
     return null;
   },
 
-  createRoom(params: { title: string; theme: ThemeKey; expires_in_hours: number; owner_id?: string }) {
+  createRoom(params: { title: string; theme: ThemeKey; expires_in_hours: number; owner_id?: string; owner_name?: string }) {
     const store = getMockStore();
-    const code = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let code = "";
+    do {
+      code = Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+    } while (store.rooms.has(code));
     const secret = "st_" + Math.random().toString(36).substring(2, 12);
-    const room: RoomDTO & { screen_token: string; owner_id: string } = {
+    const ownerId = params.owner_id || "mock-user-owner";
+    const ownerName = params.owner_name || store.users.get(ownerId)?.display_name || "Event Creator";
+    const room: RoomDTO & { screen_token: string; owner_id: string; owner_name: string } = {
       id: "room-" + code.toLowerCase() + "-" + Date.now(),
       code,
       title: params.title,
       theme: params.theme,
       status: "open",
+      created_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + params.expires_in_hours * 60 * 60 * 1000).toISOString(),
       screen_token: secret,
-      owner_id: params.owner_id || "mock-user-owner",
+      owner_id: ownerId,
+      owner_name: ownerName,
     };
     store.rooms.set(code, room);
     return {
-      room,
+      room: mockDB.getRoom(code)!,
       qr_url: typeof window !== "undefined" ? `${window.location.origin}/r/${code}` : `http://localhost:3000/r/${code}`,
       screen_url: typeof window !== "undefined" ? `${window.location.origin}/screen/${secret}` : `http://localhost:3000/screen/${secret}`,
     };
   },
 
   updateRoom(code: string, updates: { theme?: ThemeKey; status?: "open" | "closed"; rotate_screen_token?: boolean }) {
+    const validThemes: ThemeKey[] = [
+      "midnight-neon",
+      "minimal-paper",
+      "campus-sunset",
+      "emerald-fest",
+      "shanta-after-dark",
+      "rustic-carnival",
+    ];
+    if (
+      (updates.theme !== undefined && !validThemes.includes(updates.theme)) ||
+      (updates.status !== undefined && updates.status !== "closed") ||
+      (updates.rotate_screen_token !== undefined && updates.rotate_screen_token !== true)
+    ) {
+      mockError(400, "Invalid room update", "VALIDATION_ERROR");
+    }
     const store = getMockStore();
     const room = store.rooms.get(code.toUpperCase());
     if (!room) return null;
@@ -291,7 +416,7 @@ export const mockDB = {
       room.screen_token = "st_" + Math.random().toString(36).substring(2, 12);
       newScreenUrl = typeof window !== "undefined" ? `${window.location.origin}/screen/${room.screen_token}` : `http://localhost:3000/screen/${room.screen_token}`;
     }
-    return { room, screen_url: newScreenUrl };
+    return { room: mockDB.getRoom(room.code)!, screen_url: newScreenUrl };
   },
 
   getFeed(code: string, includeHidden = false): FeedResponse {
@@ -335,14 +460,13 @@ export const mockDB = {
   createPost(code: string, data: { image_url: string; frame_id?: string; author_name?: string; author_avatar?: string }) {
     const store = getMockStore();
     const cleanCode = code.toUpperCase();
-    if (!store.rooms.has(cleanCode)) mockError(404, "Room not found");
-    const room = store.rooms.get(cleanCode);
+    const room = assertOpenRoom(cleanCode);
     const id = "post-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
     const post: PostDTO & { room_code: string; report_count: number } = {
       id,
       image_url: data.image_url,
       frame_id: data.frame_id || "classic",
-      author_name: data.author_name || resolveMockAuthor().author_name,
+      author_name: data.author_name || resolveMockAuthor().author_name || "Event Guest",
       author_avatar: data.author_avatar || resolveMockAuthor().author_avatar || "/assets/stylized_modern_digital_vector_portrait_illustration_of_a_cheerful_young_south.png",
       like_count: 0,
       liked_by_me: false,
@@ -357,15 +481,17 @@ export const mockDB = {
   },
 
   createNote(code: string, body: string, authorName?: string) {
+    if (typeof body !== "string" || !body.trim() || Array.from(body.trim()).length > 280) {
+      mockError(400, "Invalid text value", "VALIDATION_ERROR");
+    }
     const store = getMockStore();
     const cleanCode = code.toUpperCase();
-    if (!store.rooms.has(cleanCode)) mockError(404, "Room not found");
-    const room = store.rooms.get(cleanCode);
+    const room = assertOpenRoom(cleanCode);
     const id = "note-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6);
     const note: NoteDTO & { room_code: string; report_count: number } = {
       id,
       body: body.trim(),
-      author_name: authorName || resolveMockAuthor().author_name,
+      author_name: authorName || resolveMockAuthor().author_name || "Event Guest",
       is_pinned: false,
       like_count: 0,
       liked_by_me: false,
@@ -396,11 +522,12 @@ export const mockDB = {
     }
   },
 
-  votePoll(pollId: string, optionId: string) {
+  votePoll(pollId: string, optionId: string, voterKey?: string) {
     const store = getMockStore();
     const poll = store.polls.get(pollId);
     if (!poll) mockError(404, "Poll not found");
-    const ballot = poll.id + ":" + voterId();
+    const room = assertOpenRoom(poll.room_code);
+    const ballot = poll.id + ":" + (voterKey || voterId());
     if (!poll.is_open || store.votes.has(ballot)) mockError(409, "Poll closed or already voted");
 
     const opt = poll.options.find((o) => o.id === optionId);
@@ -410,16 +537,35 @@ export const mockDB = {
     poll.total_votes += 1;
     store.votes.set(ballot, optionId);
 
-    const room = store.rooms.get(poll.room_code);
     if (room) broadcastLocalEvent(room.id, "poll_updated", { poll });
     return { ...poll, user_voted_option_id: optionId };
   },
 
+  closePoll(pollId: string) {
+    const store = getMockStore();
+    const poll = store.polls.get(pollId);
+    if (!poll) mockError(404, "Poll not found");
+    const room = assertOpenRoom(poll.room_code);
+    poll.is_open = false;
+    if (room) broadcastLocalEvent(room.id, "poll_updated", { poll });
+    return poll;
+  },
+
   createPoll(code: string, question: string, options: string[]) {
+    if (typeof question !== "string" || !question.trim() || Array.from(question.trim()).length > 280) {
+      mockError(400, "Invalid poll question", "VALIDATION_ERROR");
+    }
+    if (
+      !Array.isArray(options) ||
+      options.length < 2 ||
+      options.length > 4 ||
+      options.some((o) => typeof o !== "string" || !o.trim() || Array.from(o.trim()).length > 160)
+    ) {
+      mockError(400, "Provide 2–4 valid options", "VALIDATION_ERROR");
+    }
     const store = getMockStore();
     const cleanCode = code.toUpperCase();
-    if (!store.rooms.has(cleanCode)) mockError(404, "Room not found");
-    const room = store.rooms.get(cleanCode);
+    const room = assertOpenRoom(cleanCode);
     for (const previous of store.polls.values()) {
       if (previous.room_code === cleanCode) previous.is_open = false;
     }
@@ -482,31 +628,59 @@ export const mockDB = {
     return { reported: true, auto_hidden: autoHidden };
   },
 
+  getModerationTargetRoom(targetType: "post" | "note", targetId: string) {
+    const store = getMockStore();
+    if (targetType === "post") {
+      const post = store.posts.get(targetId);
+      return post ? store.rooms.get(post.room_code) || null : null;
+    }
+    if (targetType === "note") {
+      const note = store.notes.get(targetId);
+      return note ? store.rooms.get(note.room_code) || null : null;
+    }
+    return null;
+  },
+
   moderateItem(roomId: string, targetType: "post" | "note", targetId: string, action: "pin" | "unpin" | "hide" | "restore" | "delete") {
+    if (targetType !== "post" && targetType !== "note") {
+      mockError(400, "Invalid target type", "VALIDATION_ERROR");
+    }
     const store = getMockStore();
 
     if (targetType === "note") {
       const note = store.notes.get(targetId);
-      if (note) {
-        if (action === "pin") note.is_pinned = true;
-        if (action === "unpin") note.is_pinned = false;
-        if (action === "hide") note.moderation_status = "hidden";
-        if (action === "restore") {
-          note.moderation_status = "approved";
-          note.report_count = 0;
-        }
-        if (action === "delete") store.notes.delete(targetId);
+      if (!note) mockError(404, "Note not found");
+      const targetRoom = store.rooms.get(note.room_code);
+      if (!targetRoom || targetRoom.id !== roomId) {
+        mockError(403, "Room access required", "FORBIDDEN");
       }
-    } else if (targetType === "post") {
+      if (!["pin", "unpin", "hide", "restore", "delete"].includes(action)) {
+        mockError(400, "Invalid moderation action", "VALIDATION_ERROR");
+      }
+      if (action === "pin") note.is_pinned = true;
+      if (action === "unpin") note.is_pinned = false;
+      if (action === "hide") note.moderation_status = "hidden";
+      if (action === "restore") {
+        note.moderation_status = "approved";
+        note.report_count = 0;
+      }
+      if (action === "delete") store.notes.delete(targetId);
+    } else {
       const post = store.posts.get(targetId);
-      if (post) {
-        if (action === "hide") post.visibility = "hidden";
-        if (action === "restore") {
-          post.visibility = "approved";
-          post.report_count = 0;
-        }
-        if (action === "delete") store.posts.delete(targetId);
+      if (!post) mockError(404, "Post not found");
+      const targetRoom = store.rooms.get(post.room_code);
+      if (!targetRoom || targetRoom.id !== roomId) {
+        mockError(403, "Room access required", "FORBIDDEN");
       }
+      if (!["hide", "restore", "delete"].includes(action)) {
+        mockError(400, "Invalid moderation action", "VALIDATION_ERROR");
+      }
+      if (action === "hide") post.visibility = "hidden";
+      if (action === "restore") {
+        post.visibility = "approved";
+        post.report_count = 0;
+      }
+      if (action === "delete") store.posts.delete(targetId);
     }
 
     broadcastLocalEvent(roomId, "content_moderated", {
@@ -515,6 +689,185 @@ export const mockDB = {
       action,
     });
 
+    return { success: true, action };
+  },
+
+  getAdminOverview(): AdminOverviewResponse {
+    const store = getMockStore();
+    const now = Date.now();
+    const roomValues = Array.from(store.rooms.values());
+
+    const rooms: AdminRoomDTO[] = roomValues
+      .map((r) => {
+        const computedStatus = Date.parse(r.expires_at) <= now ? ("expired" as const) : r.status;
+        let postsCount = 0;
+        let notesCount = 0;
+        let reportsCount = 0;
+        for (const p of store.posts.values()) {
+          if (p.room_code === r.code) {
+            postsCount++;
+            if (p.report_count > 0) reportsCount++;
+          }
+        }
+        for (const n of store.notes.values()) {
+          if (n.room_code === r.code) {
+            notesCount++;
+            if (n.report_count > 0) reportsCount++;
+          }
+        }
+        const ownerUser = store.users.get(r.owner_id);
+        return {
+          id: r.id,
+          code: r.code,
+          title: r.title,
+          theme: r.theme,
+          status: computedStatus,
+          expires_at: r.expires_at,
+          created_at: r.created_at,
+          owner_user_id: r.owner_id,
+          owner_name: ownerUser?.display_name || r.owner_name || "Event Creator",
+          owner_email: ownerUser?.email || null,
+          posts_count: postsCount,
+          notes_count: notesCount,
+          reports_count: reportsCount,
+        };
+      })
+      .sort((a, b) => Date.parse(b.created_at || "0") - Date.parse(a.created_at || "0"));
+
+    const users: AdminUserDTO[] = Array.from(store.users.values()).map((u) => ({
+      ...u,
+      rooms_count: roomValues.filter((r) => r.owner_id === u.id).length,
+    }));
+
+    const flagged: AdminFlaggedItemDTO[] = [];
+    for (const p of store.posts.values()) {
+      if (p.visibility === "hidden" || p.report_count > 0) {
+        const rm = store.rooms.get(p.room_code);
+        flagged.push({
+          target_type: "post",
+          target_id: p.id,
+          room_id: rm?.id || "",
+          room_code: p.room_code,
+          room_title: rm?.title || p.room_code,
+          author_name: p.author_name,
+          preview: "Photo submission",
+          image_url: p.image_url,
+          status: p.visibility,
+          report_count: p.report_count,
+          created_at: p.created_at,
+        });
+      }
+    }
+    for (const n of store.notes.values()) {
+      if (n.moderation_status === "hidden" || n.report_count > 0) {
+        const rm = store.rooms.get(n.room_code);
+        flagged.push({
+          target_type: "note",
+          target_id: n.id,
+          room_id: rm?.id || "",
+          room_code: n.room_code,
+          room_title: rm?.title || n.room_code,
+          author_name: n.author_name,
+          preview: n.body,
+          status: n.moderation_status,
+          report_count: n.report_count,
+          created_at: n.created_at,
+        });
+      }
+    }
+    flagged.sort((a, b) => b.report_count - a.report_count);
+
+    return {
+      is_admin: true,
+      stats: {
+        total_users: users.length,
+        total_rooms: rooms.length,
+        open_rooms: rooms.filter((r) => r.status === "open").length,
+        expired_or_closed_rooms: rooms.filter((r) => r.status !== "open").length,
+        total_posts: store.posts.size,
+        total_notes: store.notes.size,
+        flagged_items: flagged.length,
+      },
+      users,
+      rooms,
+      flagged,
+    };
+  },
+
+  adminUpdateRoom(code: string, updates: { theme?: ThemeKey; status?: "open" | "closed"; extend_hours?: number }) {
+    const store = getMockStore();
+    const room = store.rooms.get(code.toUpperCase());
+    if (!room) mockError(404, "Room not found");
+    if (
+      updates.extend_hours !== undefined &&
+      (!Number.isInteger(updates.extend_hours) || updates.extend_hours <= 0 || updates.extend_hours > 72)
+    ) {
+      mockError(400, "Invalid admin room update");
+    }
+    if (updates.theme) {
+      room.theme = updates.theme;
+      broadcastLocalEvent(room.id, "theme_updated", { theme: updates.theme });
+    }
+    if (updates.status) {
+      room.status = updates.status;
+      if (updates.status === "closed") broadcastLocalEvent(room.id, "room_closed", {});
+    }
+    if (updates.extend_hours && updates.extend_hours > 0) {
+      const base = Math.max(Date.parse(room.expires_at), Date.now());
+      room.expires_at = new Date(base + updates.extend_hours * 60 * 60 * 1000).toISOString();
+    }
+    return { room: mockDB.getRoom(room.code)! };
+  },
+
+  adminDeleteRoom(code: string) {
+    const store = getMockStore();
+    const upper = code.toUpperCase();
+    const deleted = store.rooms.delete(upper);
+    if (!deleted) mockError(404, "Room not found");
+    for (const [id, p] of store.posts.entries()) if (p.room_code === upper) store.posts.delete(id);
+    for (const [id, n] of store.notes.entries()) if (n.room_code === upper) store.notes.delete(id);
+    for (const [id, pl] of store.polls.entries()) if (pl.room_code === upper) store.polls.delete(id);
+    return { deleted: true, code: upper };
+  },
+
+  adminModerate(targetType: "post" | "note", targetId: string, action: "hide" | "restore" | "delete") {
+    if (targetType !== "post" && targetType !== "note") {
+      mockError(400, "Invalid target type", "VALIDATION_ERROR");
+    }
+    if (!["hide", "restore", "delete"].includes(action)) {
+      mockError(400, "Invalid moderation action", "VALIDATION_ERROR");
+    }
+    const store = getMockStore();
+    let roomCode = "";
+    if (targetType === "post") {
+      const p = store.posts.get(targetId);
+      if (!p) mockError(404, "Post not found");
+      roomCode = p.room_code;
+      if (action === "delete") store.posts.delete(targetId);
+      else if (action === "hide") p.visibility = "hidden";
+      else {
+        p.visibility = "approved";
+        p.report_count = 0;
+      }
+    } else {
+      const n = store.notes.get(targetId);
+      if (!n) mockError(404, "Note not found");
+      roomCode = n.room_code;
+      if (action === "delete") store.notes.delete(targetId);
+      else if (action === "hide") n.moderation_status = "hidden";
+      else {
+        n.moderation_status = "approved";
+        n.report_count = 0;
+      }
+    }
+    const room = store.rooms.get(roomCode);
+    if (room) {
+      broadcastLocalEvent(room.id, "content_moderated", {
+        target_type: targetType,
+        target_id: targetId,
+        action,
+      });
+    }
     return { success: true, action };
   },
 };
