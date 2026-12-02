@@ -235,7 +235,7 @@ function assertOpenRoom(code: string) {
 
 // Helper query & mutation operations
 export const mockDB = {
-  registerUser(user?: { id?: string; email?: string; display_name?: string; avatar_url?: string }) {
+  registerUser(user?: { id?: string; email?: string; display_name?: string; avatar_url?: string; oauth_provider?: string }) {
     if (!user?.id) return;
     const store = getMockStore();
     const existing = store.users.get(user.id);
@@ -244,7 +244,7 @@ export const mockDB = {
       display_name: user.display_name || existing?.display_name || "Event Creator",
       email: user.email || existing?.email || null,
       avatar_url: user.avatar_url || existing?.avatar_url || null,
-      oauth_provider: "google",
+      oauth_provider: user.oauth_provider || existing?.oauth_provider || "email",
       rooms_count: existing?.rooms_count || 0,
       created_at: existing?.created_at || new Date().toISOString(),
     });

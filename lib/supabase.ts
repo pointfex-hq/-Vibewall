@@ -73,6 +73,181 @@ export async function signInWithGoogle(redirectTo?: string): Promise<"redirectin
   return "redirecting";
 }
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const RETURN_STORAGE_KEY = "vibewall_auth_return";
+const RETURN_FALLBACK_KEY = "vibewall_auth_return_fallback";
+
+interface MockStoredAccount {
+  id: string;
+  fullName: string;
+  email: string;
+  password: string;
+}
+
+function readMockAccounts(): Record<string, MockStoredAccount> {
+  try {
+    const raw = localStorage.getItem("vibewall_mock_accounts");
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function rememberAuthReturnPath(returnPath: string) {
+  if (typeof window === "undefined") return;
+  const safePath = authReturnPath(returnPath, window.location.origin);
+  try {
+    sessionStorage.setItem(RETURN_STORAGE_KEY, safePath);
+  } catch {}
+  try {
+    localStorage.setItem(
+      RETURN_FALLBACK_KEY,
+      JSON.stringify({ path: safePath, expiresAt: Date.now() + 30 * 60 * 1000 }),
+    );
+  } catch {}
+}
+
+export function consumeRememberedAuthReturnPath(queryReturnTo: string | null, origin: string): string {
+  if (queryReturnTo) return authReturnPath(queryReturnTo, origin);
+  try {
+    const sessionVal = sessionStorage.getItem(RETURN_STORAGE_KEY);
+    if (sessionVal) return authReturnPath(sessionVal, origin);
+  } catch {}
+  try {
+    const raw = localStorage.getItem(RETURN_FALLBACK_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.path === "string" && Number(parsed.expiresAt) > Date.now()) {
+        return authReturnPath(parsed.path, origin);
+      }
+    }
+  } catch {}
+  return "/";
+}
+
+export function clearRememberedAuthReturnPath() {
+  if (typeof window === "undefined") return;
+  try {
+    sessionStorage.removeItem(RETURN_STORAGE_KEY);
+  } catch {}
+  try {
+    localStorage.removeItem(RETURN_FALLBACK_KEY);
+  } catch {}
+}
+
+async function signInPasswordSession(
+  email: string,
+  password: string,
+): Promise<{ status: "signed-in"; email: string }> {
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) {
+    if (/email not confirmed/i.test(error.message || "")) {
+      throw new Error(
+        "This account was created before email verification was disabled. Confirm your inbox link once or create a new account.",
+      );
+    }
+    throw error;
+  }
+  if (!data.session) throw new Error("Sign-in could not establish a session.");
+  window.dispatchEvent(new CustomEvent("vibewall_auth_changed"));
+  return { status: "signed-in", email };
+}
+
+export async function signUpWithEmail(params: {
+  fullName: string;
+  email: string;
+  password: string;
+  redirectTo?: string;
+}): Promise<{ status: "signed-in" | "confirm-email"; email: string }> {
+  if (typeof window === "undefined") throw new Error("Sign up requires a browser.");
+  const fullName = params.fullName.trim();
+  const email = params.email.trim().toLowerCase();
+  const password = params.password;
+  if (!fullName || fullName.length > 80) throw new Error("Please enter your full name.");
+  if (!EMAIL_PATTERN.test(email)) throw new Error("Please enter a valid email address.");
+  if (!password || password.length < 6) {
+    throw new Error("Password must be at least 6 characters.");
+  }
+  const returnPath = authReturnPath(params.redirectTo || "/", window.location.origin);
+
+  if (isMockMode()) {
+    const accounts = readMockAccounts();
+    if (Object.hasOwn(accounts, email)) {
+      throw new Error("An account with this email already exists. Please sign in.");
+    }
+    const id = "mock-user-" + Math.random().toString(36).substring(2, 10);
+    accounts[email] = { id, fullName, email, password };
+    localStorage.setItem("vibewall_mock_accounts", JSON.stringify(accounts));
+    const mockUser = {
+      id,
+      email,
+      user_metadata: { full_name: fullName },
+    };
+    localStorage.removeItem("vibewall_mock_signed_out");
+    localStorage.setItem("vibewall_mock_user", JSON.stringify(mockUser));
+    window.dispatchEvent(new CustomEvent("vibewall_auth_changed"));
+    return { status: "signed-in", email };
+  }
+
+  if (!isSupabaseConfigured()) {
+    throw new Error("Account registration is unavailable. Supabase is not configured.");
+  }
+
+  rememberAuthReturnPath(returnPath);
+  const res = await fetch("/api/auth/signup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      full_name: fullName,
+      email,
+      password,
+    }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(payload?.error?.message || "Account creation failed.");
+  }
+
+  return signInPasswordSession(email, password);
+}
+
+export async function signInWithEmail(params: {
+  email: string;
+  password: string;
+}): Promise<{ status: "signed-in"; email: string }> {
+  if (typeof window === "undefined") throw new Error("Sign in requires a browser.");
+  const email = params.email.trim().toLowerCase();
+  const password = params.password;
+  if (!EMAIL_PATTERN.test(email) || !password) {
+    throw new Error("Please enter a valid email and password.");
+  }
+
+  if (isMockMode()) {
+    const accounts = readMockAccounts();
+    const acct = Object.hasOwn(accounts, email) ? accounts[email] : undefined;
+    if (!acct || acct.password !== password) {
+      throw new Error("Invalid email or password.");
+    }
+    const mockUser = {
+      id: acct.id,
+      email: acct.email,
+      user_metadata: { full_name: acct.fullName },
+    };
+    localStorage.removeItem("vibewall_mock_signed_out");
+    localStorage.setItem("vibewall_mock_user", JSON.stringify(mockUser));
+    window.dispatchEvent(new CustomEvent("vibewall_auth_changed"));
+    return { status: "signed-in", email: acct.email };
+  }
+
+  if (!isSupabaseConfigured()) {
+    throw new Error("Sign-in is unavailable. Supabase is not configured.");
+  }
+
+  return signInPasswordSession(email, password);
+}
+
 export async function signOut() {
   if (typeof window !== "undefined") {
     if (isMockMode()) localStorage.setItem("vibewall_mock_signed_out", "true");

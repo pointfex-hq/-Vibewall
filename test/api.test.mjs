@@ -43,6 +43,14 @@ test(
           });
         }
         const id = opt.headers.authorization;
+        if (id === ids[3]) {
+          return Response.json({
+            id,
+            email: "student@univ.edu",
+            user_metadata: { full_name: "Email Student" },
+            identities: [{ provider: "email", id }],
+          });
+        }
         return Response.json({
           id,
           identities: [
@@ -405,6 +413,16 @@ test(
         );
         assert.equal(logoutRes.status, 200);
         assert.ok((logoutRes.headers.get("set-cookie") || "").includes("Max-Age=0"));
+      });
+
+      await t.test("email/password authenticated Supabase users can create rooms and post", async () => {
+        const { room: emailRoom } = await api("POST", "rooms", { title: "Email User Fest" }, ids[3]);
+        const { note: emailNote } = await api("POST", `rooms/${emailRoom.code}/notes`, { body: "Hello from email user" }, ids[3]);
+        assert.equal(emailNote.author_name, "Email Student");
+        const [dbUser] = await sql`select oauth_provider, display_name, email from wall.users where id = ${ids[3]}`;
+        assert.equal(dbUser.oauth_provider, "email");
+        assert.equal(dbUser.display_name, "Email Student");
+        assert.equal(dbUser.email, "student@univ.edu");
       });
     } finally {
       await db().end();

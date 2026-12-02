@@ -5,8 +5,17 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
 
+async function configureLocalQrWasm() {
+  const mod = await import("@yudiel/react-qr-scanner");
+  mod.setZXingModuleOverrides({
+    locateFile: (path: string, prefix: string) =>
+      path.endsWith(".wasm") ? "/zxing/zxing_reader.wasm" : prefix + path,
+  });
+  return mod;
+}
+
 const CameraQrScanner = dynamic(
-  () => import("@yudiel/react-qr-scanner").then((mod) => mod.Scanner),
+  async () => (await configureLocalQrWasm()).Scanner,
   {
     ssr: false,
     loading: () => (
@@ -50,6 +59,7 @@ interface QrScannerModalProps {
 export default function QrScannerModal({ isOpen, onClose }: QrScannerModalProps) {
   const router = useRouter();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [cameraError, setCameraError] = useState("");
   const [manualInput, setManualInput] = useState("");
   const [scanStatus, setScanStatus] = useState("");
@@ -97,6 +107,27 @@ export default function QrScannerModal({ isOpen, onClose }: QrScannerModalProps)
     navigateFromValue(manualInput);
   };
 
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setScanStatus("Scanning QR image...");
+    try {
+      await configureLocalQrWasm();
+      const { BarcodeDetector } = await import("barcode-detector/ponyfill");
+      const detector = new BarcodeDetector({ formats: ["qr_code"] });
+      const results = await detector.detect(file);
+      const raw = results?.[0]?.rawValue;
+      if (!raw) {
+        setScanStatus("No valid room QR code found in this image.");
+        return;
+      }
+      navigateFromValue(raw);
+    } catch {
+      setScanStatus("Could not read QR code from that image.");
+    }
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -138,6 +169,7 @@ export default function QrScannerModal({ isOpen, onClose }: QrScannerModalProps)
                     : "Camera access is unavailable or blocked on this device.";
                 setCameraError(msg);
               }}
+              sound={false}
               constraints={{ facingMode: "environment" }}
               formats={["qr_code"]}
               styles={{ container: { width: "100%", maxHeight: "280px" } }}
@@ -173,6 +205,23 @@ export default function QrScannerModal({ isOpen, onClose }: QrScannerModalProps)
             Join
           </button>
         </form>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleImageUpload}
+          className="hidden"
+          aria-label="Upload QR code image"
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="figma-card flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-bold text-on-surface hover:border-primary/60"
+        >
+          <Icon name="qr_code_scanner" size={15} className="text-primary" />
+          <span>Upload QR Code Image</span>
+        </button>
       </div>
     </dialog>
   );

@@ -37,7 +37,6 @@ function RoomGate({ roomCode }: { roomCode: string }) {
     isNetwork?: boolean;
   } | null>(null);
   const [manualCode, setManualCode] = useState(roomCode);
-  const [guestPreviewOpen, setGuestPreviewOpen] = useState(false);
 
   const active = useRef(false);
 
@@ -293,25 +292,12 @@ function RoomGate({ roomCode }: { roomCode: string }) {
                 <div className="p-4 rounded-2xl bg-danger/15 border border-danger/40 text-danger text-xs font-semibold flex items-center gap-2">
                   <Icon name="block" size={20} />
                   <span>
-                    This event room has been {room.status}. Guest submissions are disabled.
+                    This event room has been {room.status}. Submissions are disabled.
                   </span>
                 </div>
               )}
 
-              {/* Guest read-only notice */}
-              {!auth.isAuthenticated && room.status === "open" && (
-                <div className="figma-card space-y-1 rounded-2xl bg-card-low p-3.5 text-center text-xs font-semibold text-on-surface-variant">
-                  <p className="font-heading font-bold text-on-surface">
-                    Viewing as a guest
-                  </p>
-                  <p>
-                    Sign in with Google to like, vote, and share moments on the
-                    live wall.
-                  </p>
-                </div>
-              )}
-
-              {/* Guest / Authenticated Identity Bar */}
+              {/* Account Identity & Entry Bar */}
               {room.status === "open" && (
               <div className="figma-card flex flex-col gap-3 rounded-2xl p-4">
                 {!auth.isReady ? (
@@ -336,10 +322,14 @@ function RoomGate({ roomCode }: { roomCode: string }) {
                     </div>
                     <div className="flex flex-col">
                       <span className="font-heading font-bold text-xs text-on-surface">
-                        {auth.user?.user_metadata?.full_name || "Guest Participant"}
+                        {auth.user?.user_metadata?.full_name?.trim() ||
+                          auth.user?.email?.split("@")[0] ||
+                          "Signed-in Member"}
                       </span>
                       <span className="font-body text-[11px] text-on-surface-variant">
-                        Google Identity Verified
+                        {auth.user?.app_metadata?.provider === "google"
+                          ? "Google Identity Verified"
+                          : "Email Account Verified"}
                       </span>
                     </div>
                   </div>
@@ -348,41 +338,38 @@ function RoomGate({ roomCode }: { roomCode: string }) {
                     <div className="flex items-center gap-2 text-on-surface-variant">
                       <Icon name="shield_lock" size={20} className="text-primary" />
                       <span className="font-body text-xs font-medium">
-                        Sign in with Google to unlock the live wall
+                        Sign in or create an account to unlock the live wall
                       </span>
                     </div>
-                    <div className="flex gap-2.5">
-                      <button
-                        onClick={handleGoogleSignIn}
-                        disabled={isGoogleLoading}
-                        className="figma-primary-btn flex-1 px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {isGoogleLoading ? (
-                          <Icon name="progress_activity" size={18} className="animate-spin" />
-                        ) : (
-                          <Icon name="login" size={18} />
-                        )}
-                        <span>Continue with Google to Enter</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGuestPreviewOpen((prev) => !prev)}
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={isGoogleLoading}
+                      className="figma-primary-btn w-full px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isGoogleLoading ? (
+                        <Icon name="progress_activity" size={18} className="animate-spin" />
+                      ) : (
+                        <Icon name="login" size={18} />
+                      )}
+                      <span>Continue with Google to Enter</span>
+                    </button>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Link
+                        href={`/signin?returnTo=${encodeURIComponent(`/r/${room.code}`)}`}
                         className="figma-card flex-1 px-4 py-2.5 text-xs font-bold text-on-surface transition-colors hover:border-primary/60 inline-flex items-center justify-center gap-1.5"
                       >
-                        <Icon name="visibility" size={18} />
-                        <span>Preview as Read-Only Guest</span>
-                      </button>
+                        <Icon name="login" size={17} className="text-primary" />
+                        <span>Sign In with Email</span>
+                      </Link>
+                      <Link
+                        href={`/signup?returnTo=${encodeURIComponent(`/r/${room.code}`)}`}
+                        className="figma-card flex-1 px-4 py-2.5 text-xs font-bold text-primary transition-colors hover:border-primary/60 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Icon name="add_circle" size={17} />
+                        <span>Create Account</span>
+                      </Link>
                     </div>
-                    {guestPreviewOpen && (
-                      <div className="mt-2 rounded-2xl border border-outline/40 bg-surface-container-lowest p-4 text-left">
-                        <p className="font-heading text-xs font-bold text-primary">
-                          Guest Read-Only Preview • {THEMES[room.theme]?.name || room.theme}
-                        </p>
-                        <p className="mt-1 text-xs text-on-surface-variant">
-                          Verify with Google above to join <strong className="text-on-surface">{room.title}</strong>, view all live Polaroids, vote in polls, and post your own wishes.
-                        </p>
-                      </div>
-                    )}
                   </>
                 )}
               </div>
